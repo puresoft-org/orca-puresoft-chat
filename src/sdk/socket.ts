@@ -117,6 +117,7 @@ export abstract class ChatSocket<E extends SocketEvents> {
       return
     }
     let awaitingPong = false
+    let lastTick = Date.now()
     socket.onclose = () => {
       if (this.#socket === socket) this.#reconnect()
     }
@@ -135,15 +136,19 @@ export abstract class ChatSocket<E extends SocketEvents> {
         this.emit('error', { code: 'WS_FRAME', message: 'Malformed WebSocket event' })
       }
     }
-    // Cover stalled handshakes as well as lost connections.
+    // OPEN alone is not the application handshake. After sleep a timer may
+    // resume with no outstanding ping even though the old socket has expired.
     this.#heartbeat = setInterval(() => {
       if (this.#socket !== socket) return
-      if (awaitingPong || socket.readyState !== 1) {
+      const now = Date.now()
+      if (awaitingPong || socket.readyState !== 1 || this.#state !== 'connected' ||
+          now - lastTick >= 2 * this.#options.heartbeatMs) {
         this.#reconnect()
         return
       }
+      lastTick = now
       awaitingPong = true
-      try { socket.send(JSON.stringify({ op: 'ping', ts: Date.now() })) }
+      try { socket.send(JSON.stringify({ op: 'ping', ts: now })) }
       catch { this.#reconnect() }
     }, this.#options.heartbeatMs)
   }

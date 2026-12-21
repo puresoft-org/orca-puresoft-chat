@@ -1,9 +1,10 @@
 import type { Bootstrap, ChatEvent, Contact, SignedIn } from './chat-protocol.ts'
 import type { ConversationSummary, Message, User } from './sdk/types.ts'
 import { attachComposerImeResync } from './chat-ime-resync.ts'
+import { bindBotCollapse } from './chat-preference.ts'
 import { createRoom, time } from './chat-room.ts'
 import { backfillMember, updateFriend, updateUser } from './chat-profiles.ts'
-import { createSidebar } from './chat-sidebar.ts'
+import { createSidebar, displayConnection } from './chat-sidebar.ts'
 import { action, avatar, confirmAction, element, get, showSheet, toast } from './chat-view.ts'
 
 const { plugin } = window.orca
@@ -13,6 +14,7 @@ const key = get<HTMLInputElement>('#key')
 const query = get<HTMLInputElement>('#query')
 const loginButton = get<HTMLButtonElement>('#loginButton')
 const room = createRoom(receive, renderList)
+void bindBotCollapse(get('#botCollapse'), window.orca.storage, room.setBotCollapse)
 const sidebar = createSidebar(get('main'), window.orca.storage)
 const previews = new Map<string, HTMLElement>()
 let session: SignedIn | undefined
@@ -21,6 +23,8 @@ let results: User[] | undefined
 let epoch = 0
 let searchId = 0
 let syncId = 0
+let syncRetry: ReturnType<typeof setTimeout> | undefined
+let syncFailures = 0
 let contactId = 0
 let disconnectedAt: { convId: string; cursor: number } | undefined
 
@@ -38,11 +42,17 @@ window.orca.on('theme', theme => { document.documentElement.style.colorScheme = 
 function showStatus() {
   if (!session) return
   get('#accountName').textContent = session.me.display_name
-  const status = get('#state')
-  status.dataset.state = session.ws
-  status.textContent = {
-    connected: '在线', connecting: '连接中', reconnecting: '正在重连', disconnected: '离线',
-  }[session.ws]
+  displayConnection(get('#state'), get('#roomState'), session.ws, syncFailures > 0)
+}
+
+function cancelSync() {
+  syncId++
+  clearTimeout(syncRetry)
+  syncFailures = 0
+}
+
+function rememberGap(convId: string | undefined, cursor: number) {
+  if (convId && disconnectedAt?.convId !== convId) disconnectedAt = { convId, cursor }
 }
 
 function show(data: Bootstrap) {
@@ -55,6 +65,7 @@ function show(data: Bootstrap) {
     epoch++
     if (session) get('#notice').hidden = true
     session = undefined
+    cancelSync()
     disconnectedAt = undefined
     sheet.close()
     for (const name of ['#accountName', '#roomTitle', '#roomInfo', '#sheetTitle']) get(name).textContent = ''
@@ -71,6 +82,7 @@ function show(data: Bootstrap) {
 }
 
 async function sync(quiet = false) {
+  clearTimeout(syncRetry)
   const id = ++syncId
   const current = epoch
   const active = room.active?.id
@@ -84,10 +96,22 @@ async function sync(quiet = false) {
       room.refresh(data.conversations.find(c => c.id === selected))
       if (active === selected && room.active) await room.catchUp(cursor)
     }
+    // Another disconnect can arrive while the room request is in flight.
+    if (current !== epoch || id !== syncId || session?.ws !== 'connected') return
     disconnectedAt = undefined
+    syncFailures = 0
+    showStatus()
   } catch {
     if (current !== epoch || id !== syncId) return
     if (session) {
+      if (session.ws === 'connected') {
+        // A successful WS handshake does not guarantee REST is back yet.
+        // Keep the pre-gap cursor even if a newer live message arrives.
+        rememberGap(active, cursor)
+        const delay = Math.min(30_000, 1000 * 2 ** syncFailures++)
+        syncRetry = setTimeout(() => void sync(true), delay)
+        showStatus()
+      }
       if (!quiet) toast('会话同步失败，请重试')
     }
     else {
@@ -170,6 +194,12 @@ function receive(message: Message, isNew = false) {
   if (!session) return
   const conv = session.conversations.find(c => c.id === message.conversation_id)
   if (!conv) { void sync(); return }
+  // A sequence gap can also expose events lost between the worker and a kept panel.
+  if (room.active?.id === conv.id && room.cursor > 0 && message.seq > room.cursor + 1 &&
+      disconnectedAt?.convId !== conv.id) {
+    rememberGap(conv.id, room.cursor)
+    if (session.ws === 'connected') void sync(true)
+  }
   const fresh = message.seq > conv.last_seq
   const renamed = isNew && backfillMember(session, conv, message)
   if (renamed && !fresh) {
@@ -380,12 +410,15 @@ function pushed(frame: ChatEvent) {
   switch (frame.event) {
     case 'state':
       session.ws = frame.data
-      if (frame.data === 'reconnecting' && room.active) {
-        disconnectedAt ??= { convId: room.active.id, cursor: room.cursor }
+      if (frame.data !== 'connected') {
+        cancelSync()
+        rememberGap(room.active?.id, room.cursor)
       }
       showStatus()
       return
     case 'connected':
+      // The panel may have missed the preceding state event while suspended.
+      session.ws = 'connected'
       void sync(true)
       return
     case 'user.updated': {
@@ -411,7 +444,7 @@ function pushed(frame: ChatEvent) {
     case 'message.recall': {
       const { conversation_id, message_id } = frame.data
       const last = session.conversations.find(c => c.id === conversation_id)?.last_message
-      if (last?.id === message_id) receive({ ...last, status: 'recalled', content: '', media: [] })
+      if (last?.id === message_id) receive({ ...last, status: 'recalled', content: '', summary: undefined, media: [] })
       room.recall(frame.data)
       return
     }
@@ -459,5 +492,10 @@ async function start() {
 }
 
 plugin.on('chat', pushed)
+// A kept panel may have missed worker events while the host was suspended.
+document.addEventListener('visibilitychange', () => {
+  if (session && document.visibilityState === 'visible') void sync(true)
+})
+window.addEventListener('online', () => { if (session) void sync(true) })
 void sidebar.restore()
 void start()

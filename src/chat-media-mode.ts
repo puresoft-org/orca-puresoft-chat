@@ -1,7 +1,6 @@
 import type { StorageApi } from 'orca'
 import type { MediaObject } from './sdk/types.ts'
-
-const key = 'chat:inlineImages'
+import { bindPreference } from './chat-preference.ts'
 
 export function attachmentName(media: Pick<MediaObject, 'kind' | 'filename' | 'mime_type'>) {
   const name = media.filename?.trim()
@@ -14,26 +13,8 @@ export function attachmentName(media: Pick<MediaObject, 'kind' | 'filename' | 'm
 
 export function bindMediaMode(button: HTMLButtonElement, storage: Pick<StorageApi, 'get' | 'set'>,
   changed: (inline: boolean) => void) {
-  let inline = false
-  let saving: Promise<void> | undefined
-
-  function display(next: boolean) {
+  return bindPreference(button, storage, 'chat:inlineImages', false, changed, next => {
     button.textContent = next ? '显示原图' : '附件缩略'
     button.title = next ? '切换为附件缩略' : '切换为显示原图'
-    button.setAttribute('aria-pressed', String(next))
-    if (inline === next) return
-    inline = next
-    changed(next)
-  }
-
-  display(false)
-  button.onclick = () => {
-    const next = !inline
-    display(next)
-    saving = (saving ?? Promise.resolve()).then(() => storage.set(key, next)).catch(() => {})
-    return saving
-  }
-  return storage.get(key).then(saved => {
-    if (!saving) display(saved === true)
-  }).catch(() => {})
+  })
 }

@@ -20,19 +20,20 @@ const fields = [
   'version', 'me', 'rooms', 'messages', 'selected', 'id', 'username', 'display_name', 'type',
   'user_id', 'title', 'members', 'role', 'online', 'last_message', 'last_read_seq', 'last_seq',
   'unread_count', 'conversation_id', 'seq', 'sender_id', 'sender', 'created_at', 'updated_at',
-  'status', 'content', 'reply_to', 'sender_name', 'media', 'kind', 'filename', 'mime_type',
+  'status', 'content', 'summary', 'reply_to', 'sender_name', 'media', 'kind', 'filename', 'mime_type',
   'size_bytes', 'width', 'height', 'duration_ms',
 ]
 
 function valid(m: Message) {
   return typeof m.id === 'string' && Number.isSafeInteger(m.seq) && typeof m.content === 'string' &&
+    (m.summary === undefined || typeof m.summary === 'string') &&
     typeof m.sender.display_name === 'string' && typeof m.updated_at === 'string' &&
     (!m.reply_to || typeof m.reply_to.content === 'string') &&
     Array.isArray(m.media) && m.media.every(item => typeof item.id === 'string')
 }
 
 function redact(m: Message, id: string): Message {
-  if (m.id === id) return { ...m, status: 'recalled', content: '', media: [], reply_to: null }
+  if (m.id === id) return { ...m, status: 'recalled', content: '', summary: undefined, media: [], reply_to: null }
   return m.reply_to?.id === id
     ? { ...m, reply_to: { ...m.reply_to, status: 'recalled', content: '' } } : m
 }

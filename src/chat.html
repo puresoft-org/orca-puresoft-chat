@@ -61,7 +61,12 @@
       <header class="roomHead">
         <button data-icon="sidebar" id="back" title="返回列表"></button>
         <button data-icon="expand" class="expandList" title="展开会话列表" aria-controls="sidebar" aria-expanded="false"></button>
-        <div class="grow"><strong id="roomTitle"></strong><small id="roomInfo"></small></div>
+        <div class="grow">
+          <strong id="roomTitle"></strong>
+          <small id="roomState" role="status" hidden></small>
+          <small id="roomInfo"></small>
+        </div>
+        <button id="botCollapse" aria-label="Bot 长消息默认折叠显示摘要（&gt;120 字）" aria-pressed="true" aria-controls="flow">Bot 摘要</button>
         <button data-icon="members" id="add" title="邀请成员"></button>
       </header>
       <div class="scroll" id="history" tabindex="0" aria-label="聊天记录">

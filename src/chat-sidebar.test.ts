@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'orca/testing'
-import { createSidebar } from './chat-sidebar.ts'
+import { createSidebar, displayConnection } from './chat-sidebar.ts'
 
 function setup(storage: Parameters<typeof createSidebar>[1]) {
   const state = { collapsed: false, inside: false, focused: '' }
@@ -118,6 +118,29 @@ test('both expand controls indicate unread messages outside the active conversat
 
 const css = readFileSync(new URL('./chat.css', import.meta.url), 'utf8')
 const html = readFileSync(new URL('./chat.html', import.meta.url), 'utf8')
+
+test('the room header replaces peer presence during connection loss, even with the sidebar collapsed', async () => {
+  const { collapse, state } = setup({ get: async () => null, set: async () => {} })
+  const account = { dataset: {} } as HTMLElement
+  const room = {} as HTMLElement
+  await collapse.onclick!()
+  assert.equal(state.collapsed, true)
+  assert.match(html, /<header class="roomHead">[^]*?id="roomState" role="status" hidden><\/small>\s*<small id="roomInfo"/)
+  assert.match(css, /#roomState:not\(\[hidden\]\) \+ #roomInfo\s*\{ display: none/)
+  for (const [ws, text] of [['connecting', '连接中'], ['disconnected', '本机离线'], ['reconnecting', '正在重连']] as const) {
+    displayConnection(account, room, ws, false)
+    assert.equal(account.dataset.state, ws)
+    assert.equal(room.hidden, false)
+    assert.equal(room.textContent, text)
+  }
+  displayConnection(account, room, 'connected', true)
+  assert.equal(room.hidden, false)
+  assert.equal(room.textContent, '同步重试中')
+  displayConnection(account, room, 'connected', false)
+  assert.equal(account.textContent, '在线')
+  assert.equal(room.hidden, true)
+  assert.equal(state.collapsed, true)
+})
 
 test('only wide frames honor collapse and narrow frames retain the sole back button', () => {
   const [base, responsive] = css.split('@media (width < 560px)')

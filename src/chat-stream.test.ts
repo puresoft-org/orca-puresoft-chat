@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'orca/testing'
 import type { ConversationMember, Message } from './sdk/types.ts'
+import { countMessageChars, shouldCollapseBotMessage } from './chat-collapse.ts'
+import { bindBotCollapse } from './chat-preference.ts'
 import { bindDisclosure, groupTurns, receipt } from './chat-turns.ts'
 import { attachmentName, bindMediaMode } from './chat-media-mode.ts'
 
@@ -122,4 +124,43 @@ test('the stream uses plain right-aligned own text, a rotating disclosure and co
   assert.match(css, /\.fileTile\s*\{[^}]*width: 68px; height: 64px/)
   assert.match(css, /\.fileTile span\s*\{[^}]*text-overflow: ellipsis/)
   assert.match(html, /id="mediaMode"[^>]*>附件缩略<\/button>\s*<button [^>]*id="send"/)
+})
+
+test('only normal long Bot text collapses, counting trimmed Unicode code points', () => {
+  const sender = { type: 'bot' } as Message['sender']
+  const message = { sender, type: 'text', status: 'normal', content: ' 🌊' + '字'.repeat(120) + ' ' } as const
+  assert.equal(countMessageChars(message.content), 121)
+  assert.ok(shouldCollapseBotMessage(message, true))
+  assert.ok(!shouldCollapseBotMessage(message, false))
+  assert.ok(!shouldCollapseBotMessage({ ...message, content: ' ' + '🌊'.repeat(120) + '\n' }, true))
+  assert.ok(!shouldCollapseBotMessage({ ...message, sender: { ...sender, type: 'human' } }, true))
+  for (const status of ['streaming', 'recalled'] as const) {
+    assert.ok(!shouldCollapseBotMessage({ ...message, status }, true))
+  }
+  for (const type of ['system', 'image', 'video', 'sticker'] as const) {
+    assert.ok(!shouldCollapseBotMessage({ ...message, type }, true))
+  }
+})
+
+test('Bot disclosure defaults on and persists independently of inline images, even after a late read', async () => {
+  const saved = new Map([['chat:inlineImages', true]])
+  const storage = {
+    async get(key: string) { return saved.get(key) ?? null },
+    async set(key: string, value: unknown) { saved.set(key, value === true) },
+  }
+  const changes: boolean[] = []
+  const first = button()
+  const pending = bindBotCollapse(first.node, storage, enabled => changes.push(enabled))
+  assert.equal(first.attributes.get('aria-pressed'), 'true')
+  await first.click()
+  await pending
+  assert.equal(first.attributes.get('aria-pressed'), 'false')
+  assert.equal(saved.get('chat:botCollapseEnabled'), false)
+  const restored = button()
+  await bindBotCollapse(restored.node, storage, enabled => changes.push(enabled))
+  assert.equal(restored.attributes.get('aria-pressed'), 'false')
+  await restored.click()
+  assert.equal(saved.get('chat:botCollapseEnabled'), true)
+  assert.equal(saved.get('chat:inlineImages'), true)
+  assert.deepEqual(changes, [false, false, true])
 })

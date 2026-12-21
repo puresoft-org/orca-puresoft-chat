@@ -1,8 +1,10 @@
 import type { ConversationSummary, Message, MessagePage, UserEvents } from './sdk/types.ts'
-import { action, confirmAction, copyText, element, get, icon, markdown } from './chat-view.ts'
+import { action, confirmAction, copyText, element, get, icon } from './chat-view.ts'
 import { attachment, forgetImages } from './chat-media.ts'
 import { attachmentName, bindMediaMode } from './chat-media-mode.ts'
 import { bindDisclosure, groupTurns, isNotice, receipt } from './chat-turns.ts'
+import { renderMessageText } from './chat-stream.ts'
+import { shouldCollapseBotMessage } from './chat-collapse.ts'
 import { createComposer } from './chat-composer.ts'
 import { renameSender } from './chat-profiles.ts'
 
@@ -25,6 +27,8 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
   const composer = createComposer(receive)
   const rows = new Map<number, { message: Message; node: HTMLElement; turn?: ReturnType<typeof createTurn> }>()
   const folded = new Set<string>()
+  const expanded = new Set<string>()
+  let botCollapseEnabled = true
   let inline = false
   let room: ConversationSummary | undefined
   let me = ''
@@ -163,6 +167,22 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     }
   })
 
+  function onBodyResize(entry: HTMLElement) {
+    const offset = entry.getBoundingClientRect().top - history.getBoundingClientRect().top
+    if (offset < 0) history.scrollTop += offset
+    // Do not let the bottom-pinning ResizeObserver skip past the newly exposed text.
+    pinned = history.scrollHeight - history.scrollTop - history.clientHeight < 40
+  }
+
+  function setBotCollapse(enabled: boolean) {
+    botCollapseEnabled = enabled
+    expanded.clear()
+    for (const { message, node } of rows.values()) {
+      if (!shouldCollapseBotMessage(message, true)) continue
+      renderMessageText(node.querySelector('.messageText')!, message, enabled, expanded, onBodyResize)
+    }
+  }
+
   function render(message: Message) {
     const mine = message.sender_id === me
     const name = message.sender.display_name || message.sender.username
@@ -172,26 +192,26 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     }
     const sticker = message.type === 'sticker'
     const item = element('article', sticker ? 'stickerMessage' : '')
+    const content = element('div', 'messageContent')
     if (message.reply_to) {
       const ref = message.reply_to
       const recalled = (rows.get(ref.seq)?.message.status ?? ref.status) === 'recalled'
       const text = ref.type === 'sticker' ? '[表情]' : ref.content || '附件'
-      item.append(element('div', 'blockquote', ref.sender_name + ' · ' + (recalled ? '消息已撤回' : text)))
+      content.append(element('div', 'blockquote', ref.sender_name + ' · ' + (recalled ? '消息已撤回' : text)))
     }
     const tools = element('div', 'messageTools')
     if (message.media?.length) {
       const gallery = element('div', 'gallery')
       renderMedia(gallery, message)
-      item.append(gallery)
+      content.append(gallery)
       if (message.media.length === 1 && message.media[0].kind !== 'video') {
         tools.append(action('存为表情包', () => composer.saveSticker(message.media[0]), ''))
       }
     }
     if (!sticker && (message.content || message.type === 'text')) {
-      const body = element('div', 'body')
-      if (message.content) body.append(markdown(message.content))
-      body.classList.toggle('streaming', message.status === 'streaming')
-      item.append(body)
+      const text = element('div', 'messageText')
+      renderMessageText(text, message, botCollapseEnabled, expanded, onBodyResize)
+      content.append(text)
     }
     // A streaming row keeps its controls while the message object is replaced.
     const current = () => rows.get(message.seq)!.message
@@ -201,24 +221,25 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     if (canRecall) tools.append(action('撤回', () => confirmAction('撤回消息？', '所有成员都将无法再看到这条消息。', '撤回', async () => {
       receive(await plugin.request('chat.recallMessage', { convId: message.conversation_id, msgId: message.id }))
     }), ''))
-    item.append(tools)
+    const slot = element('div', 'toolSlot')
+    slot.append(tools)
+    item.append(content, slot)
     return item
   }
 
   function upsert(message: Message) {
     // History and a live recall can arrive in either order.
-    if (recalled.has(message.id)) message = { ...message, status: 'recalled', content: '', media: [] }
+    if (recalled.has(message.id)) message = { ...message, status: 'recalled', content: '', summary: undefined, media: [] }
     const old = rows.get(message.seq)
     if (old) {
       if (old.message.status === 'recalled' || Date.parse(old.message.updated_at) > Date.parse(message.updated_at)) return
       if (old.message.updated_at === message.updated_at && old.message.status === message.status &&
-          old.message.content === message.content && old.message.reply_to?.status === message.reply_to?.status &&
+          old.message.content === message.content && old.message.summary === message.summary &&
+          old.message.reply_to?.status === message.reply_to?.status &&
           old.message.reply_to?.content === message.reply_to?.content &&
           old.message.sender.display_name === message.sender.display_name) return
       if (old.message.status === 'streaming' && message.status !== 'recalled' && message.type === 'text') {
-        const body = old.node.querySelector('.body')!
-        body.replaceChildren(markdown(message.content))
-        body.classList.toggle('streaming', message.status === 'streaming')
+        renderMessageText(old.node.querySelector('.messageText')!, message, botCollapseEnabled, expanded, onBodyResize)
         old.message = message
         return
       }
@@ -356,7 +377,7 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
   return {
     get active() { return room },
     get cursor() { return cursor },
-    open, header, incoming, catchUp, receipts,
+    open, header, incoming, catchUp, receipts, setBotCollapse,
     userUpdated({ user }: UserEvents['user.updated']) {
       // Keep disclosure state, loaded media and scroll position intact.
       for (const { message, node, turn } of rows.values()) {
@@ -376,7 +397,7 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
       if (data.conversation_id !== room?.id) return
       recalled.add(data.message_id)
       const old = rows.get(data.seq)?.message
-      if (old && old.id === data.message_id) incoming({ ...old, status: 'recalled', content: '', media: [] })
+      if (old && old.id === data.message_id) incoming({ ...old, status: 'recalled', content: '', summary: undefined, media: [] })
     },
     typing(data: UserEvents['typing']) {
       if (room?.id !== data.conversation_id || data.user_id === me) return
@@ -386,6 +407,6 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
       header()
       typingTimer = window.setTimeout(() => { typing = ''; header() }, 5000)
     },
-    reset() { open(); folded.clear(); composer.clear() },
+    reset() { open(); folded.clear(); expanded.clear(); composer.clear() },
   }
 }

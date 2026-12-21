@@ -80,6 +80,7 @@ export interface SendMessage {
   client_msg_id?: string
   type?: Exclude<MessageType, 'system'>
   content?: string
+  summary?: string
   media_ids?: string[]
   reply_to_id?: string
   status?: 'normal' | 'streaming'
@@ -94,6 +95,7 @@ export interface Message {
   sender: SenderSummary
   type: MessageType
   content: string
+  summary?: string
   media: MediaObject[]
   reply_to_id: string | null
   reply_to: (Pick<Message, 'id' | 'seq' | 'sender_id' | 'type' | 'content' | 'status'> & {

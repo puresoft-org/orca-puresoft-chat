@@ -119,6 +119,8 @@ export function startChatWorker(orca: OrcaWorkerApi, create: UserFactory = optio
     const baseUrl = serverUrl
     const client = create({
       baseUrl, accessToken: saved?.accessToken, refreshToken: saved?.refreshToken,
+      // Bound silent loss to two ticks even while the panel is hidden.
+      heartbeatMs: 10_000,
       signal: controller.signal,
       onSessionChange(session) {
         if (controller.signal.aborted || !active) return

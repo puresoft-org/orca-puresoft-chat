@@ -235,6 +235,10 @@ h3, .hint { color: var(--muted); font-size: 12px; margin: 10px }
   border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   gap: 4px; background: var(--canvas); color: var(--ink);
 }
+#roomState { color: color-mix(in srgb, var(--danger) 75%, var(--ink)) }
+#roomState:not([hidden]) + #roomInfo { display: none }
+#botCollapse { font-size: 11px; padding: 0 6px; white-space: nowrap }
+#botCollapse[aria-pressed=true] { color: var(--link); background: var(--subtle) }
 #typing {
   display: block; flex: none; padding: 6px 18px 16px; color: var(--muted); font-size: 12px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -248,7 +252,7 @@ h3, .hint { color: var(--muted); font-size: 12px; margin: 10px }
 #older { display: flex; font-size: 12px; margin: 6px auto; padding: 0 12px }
 #flow { padding: 14px 0 23px; display: flex; flex-direction: column; gap: 16px }
 #flow:empty::before { content: '还没有消息'; text-align: center; color: var(--muted); font-size: 12px }
-.turn, .turnItems, article { display: flex; flex-direction: column; min-width: 0 }
+.turn, .turnItems, .messageContent { display: flex; flex-direction: column; min-width: 0 }
 .turn.mine { width: 100%; max-width: 88%; align-self: flex-end; align-items: flex-end; text-align: right }
 .meta {
   width: 100%; min-height: 18px; justify-content: flex-start; gap: 5px; line-height: 1.4; font-size: 11px;
@@ -267,20 +271,38 @@ h3, .hint { color: var(--muted); font-size: 12px; margin: 10px }
 .foldHint { margin-left: 3px; opacity: .85; white-space: nowrap }
 .foldHint:empty { display: none }
 .turnItems { width: 100%; gap: 4px; padding-top: 2px }
-article { position: relative; gap: 6px; overflow-wrap: anywhere }
-.mine article { align-items: flex-end }
-.messageTools {
-  display: flex; position: absolute; top: 100%; left: 0; z-index: 1; max-width: 100%; gap: 9px;
-  font-size: 11px; line-height: 1.2; opacity: 0; pointer-events: none; background: var(--canvas);
+article { display: flex; min-width: 0; overflow-wrap: anywhere }
+.mine article, .mine .toolSlot { flex-direction: row-reverse }
+.messageContent { flex: none; max-width: 100%; gap: 6px }
+.mine .messageContent { align-items: flex-end }
+/* The spacer and controls share the remaining width. If they don't fit,
+   wrap the controls above the message, opposite the turn header. Keep
+   the slot out of the row height, even for a single line of text. */
+.toolSlot {
+  --tool-height: 24px;
+  flex: 1; min-width: 0; display: flex; flex-wrap: wrap-reverse; justify-content: flex-end;
+  height: var(--tool-height); margin-bottom: calc(-1 * var(--tool-height)); pointer-events: none;
 }
-.messageTools button { min-height: 17px; flex-shrink: 1 }
-.messageTools button:hover { color: var(--ink); background: transparent }
-.mine .messageTools { left: auto; right: 0 }
-article:not(:last-child) .messageTools { top: auto; bottom: 100%; left: auto; right: 0 }
-.mine article:not(:last-child) .messageTools { left: 0; right: auto }
+.toolSlot::before { content: ''; flex: 0 0 8px; height: 100% }
+.messageTools {
+  display: flex; flex: none; height: 100%; margin-right: auto; z-index: 1;
+  border-radius: var(--small-radius); box-shadow: var(--shadow);
+  background: color-mix(in srgb, var(--popover) 96%, transparent);
+  font-size: 11px; line-height: 1.2; opacity: 0; pointer-events: none;
+}
+.mine .messageTools { margin-right: 0; margin-left: auto }
+.messageTools button { min-height: 0; padding-inline: 5px; color: var(--on-popover); white-space: nowrap }
+.messageTools button:hover { color: var(--on-accent) }
 article:is(:hover, :focus-within) .messageTools,
 .photoWrap:is(:hover, :focus-within) .savePhoto { opacity: 1; pointer-events: auto }
 .system { color: var(--muted); font-size: 12px; text-align: center; overflow-wrap: anywhere }
+.messageText { min-width: 0; max-width: 100% }
+.bot-summary span {
+  color: var(--link); background: var(--subtle); border-radius: 4px; padding: 2px 5px;
+  margin-right: 7px; font-size: 11px; font-weight: 550; vertical-align: 1px; white-space: nowrap;
+}
+.bot-preview { max-height: 3lh; overflow: clip; mask-image: linear-gradient(black 55%, transparent) }
+.bot-toggle { padding: 0 4px; color: var(--link); font-size: 12px; font-weight: 500 }
 .body { white-space: normal; min-width: 0; max-width: 100%; font: 14px/1.68 var(--sans) }
 .mine .body :is(pre, ul, ol, blockquote) { text-align: left }
 @keyframes spin { to { transform: rotate(360deg) } }

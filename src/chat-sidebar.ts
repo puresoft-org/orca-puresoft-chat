@@ -1,7 +1,19 @@
 import type { StorageApi } from 'orca'
-import type { ConversationSummary } from './sdk/types.ts'
+import type { ConnectionState, ConversationSummary } from './sdk/types.ts'
 
 const key = 'chat:sidebarCollapsed'
+
+// Peer presence can be stale during an outage. Use the same line for local
+// connection problems, including when the account header is out of view.
+export function displayConnection(account: HTMLElement, room: HTMLElement, state: ConnectionState, retrying: boolean) {
+  const text = {
+    connected: retrying ? '同步重试中' : '在线', connecting: '连接中', reconnecting: '正在重连', disconnected: '离线',
+  }[state]
+  account.dataset.state = state
+  account.textContent = text
+  room.hidden = state === 'connected' && !retrying
+  room.textContent = room.hidden ? '' : state === 'disconnected' ? '本机离线' : text
+}
 
 export function createSidebar(main: HTMLElement, storage: Pick<StorageApi, 'get' | 'set'>) {
   const collapse = main.querySelector<HTMLButtonElement>('#collapseList')!

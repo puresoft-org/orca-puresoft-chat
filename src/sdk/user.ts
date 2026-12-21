@@ -173,7 +173,8 @@ export class PuresoftUserClient extends ChatSocket<UserEvents> {
   async sendMessage(id: string, message: UserMessage | string) {
     const payload = typeof message === 'string' ? { content: message } : message
     return (await this.#request<{ message: Message }>(conversation(id) + '/messages', 'POST', {
-      ...payload, type: payload.type ?? 'text', client_msg_id: payload.client_msg_id ?? randomUUID(),
+      ...payload, summary: payload.summary?.trim() ? payload.summary : undefined,
+      type: payload.type ?? 'text', client_msg_id: payload.client_msg_id ?? randomUUID(),
     })).message
   }
 

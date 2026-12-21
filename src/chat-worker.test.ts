@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { mock } from 'node:test'
 import { mockHost, mountWorker, test } from 'orca/testing'
 import { startChatWorker } from './chat-worker.ts'
 import { PuresoftUserClient, type UserClientOptions } from './sdk/user.ts'
@@ -212,6 +213,19 @@ test('pushes user events, handles history, sends, groups, reads and stops relayi
   } finally { await worker.deactivate() }
 })
 
+test('user replies preserve summaries and omit blank summaries on the wire', async () => {
+  const { worker, calls } = await setup(saved)
+  try {
+    await worker.request('chat.getBootstrap')
+    const payload = { content: '正文', summary: '摘要', reply_to_id: 'r', client_msg_id: 'id' }
+    const result = await worker.request('chat.sendMessage', { convId: 'c', payload })
+    assert.deepEqual(calls.at(-1)?.body, { ...payload, type: 'text' })
+    assert.equal(result.summary, payload.summary)
+    await worker.request('chat.sendMessage', { convId: 'c', payload: { ...payload, summary: '   ' } })
+    assert.deepEqual(calls.at(-1)?.body, { content: '正文', type: 'text', reply_to_id: 'r', client_msg_id: 'id' })
+  } finally { await worker.deactivate() }
+})
+
 test('chunked image uploads, bounded data URLs and session cache never pass GCS bearer headers', async () => {
   const { worker, calls } = await setup(saved)
   try {
@@ -414,6 +428,81 @@ const historyRow = (seq: number, values: Partial<Message> = {}): Message => ({
   status: 'normal', created_at: stamp, updated_at: stamp, ...values,
 })
 
+test('worker replaces a stalled handshake and a socket left open through sleep', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  let now = 0
+  const clock = mock.method(Date, 'now', () => now)
+  try {
+    const { worker, sockets, sent, emit } = await setup(saved)
+    try {
+      await worker.request('chat.getBootstrap')
+      // The WebSocket is open, but the application handshake never arrived.
+      mock.timers.tick(10_000)
+      assert.equal(sockets[0].closed, true)
+      assert.deepEqual(worker.posts.at(-1)?.payload, { event: 'state', data: 'reconnecting' })
+      mock.timers.tick(1000)
+      assert.equal(sockets.length, 2)
+      emit('connected', { user_id: me.id })
+      now += 10_000
+      mock.timers.tick(10_000)
+      emit('pong', {})
+      // Wall time advances during sleep without another interval firing.
+      now += 60_000
+      mock.timers.tick(10_000)
+      assert.equal(sockets[1].closed, true)
+      assert.deepEqual(sent, [{ op: 'ping', ts: 10_000 }])
+      mock.timers.tick(1000)
+      assert.equal(sockets.length, 3)
+      emit('connected', { user_id: me.id })
+      assert.deepEqual(worker.posts.at(-1)?.payload, { event: 'connected', data: { user_id: me.id } })
+    } finally { await worker.deactivate() }
+  } finally {
+    clock.mock.restore()
+    mock.timers.reset()
+  }
+})
+
+test('worker detects a silent socket without panel activity, reconnects and fills the active room gap', async () => {
+  mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] })
+  try {
+    const history = [historyRow(1)]
+    const { worker, sockets, sent, emit, calls } = await setup(saved, false, false, { history })
+    try {
+      await worker.request('chat.getBootstrap')
+      emit('connected', { user_id: me.id })
+      await worker.request('chat.cachedMessages', { convId: 'c' })
+      mock.timers.tick(10_000)
+      assert.deepEqual(sent, [{ op: 'ping', ts: 10_000 }])
+      emit('pong', {})
+      // No close/error event, UI request or sidebar interaction.
+      history.push(historyRow(2), historyRow(3))
+      mock.timers.tick(10_000)
+      assert.equal(sent.length, 2)
+      mock.timers.tick(9999)
+      assert.equal(sockets[0].closed, false)
+      mock.timers.tick(1)
+      assert.equal(sockets[0].closed, true)
+      assert.deepEqual(worker.posts.at(-1)?.payload, { event: 'state', data: 'reconnecting' })
+      mock.timers.tick(1000)
+      assert.equal(sockets.length, 2)
+      emit('connected', { user_id: me.id })
+      assert.deepEqual(worker.posts.slice(-2).map(p => p.payload), [
+        { event: 'state', data: 'connected' }, { event: 'connected', data: { user_id: me.id } },
+      ])
+      // A live frame can beat the REST sync. Preserve the cursor from before the loss.
+      history.push(historyRow(4))
+      emit('message.new', { message: history[3] })
+      await worker.request('chat.getBootstrap')
+      const page = await worker.request('chat.syncRoom', { convId: 'c', cursor: 1 })
+      assert.deepEqual(page.messages.map(m => m.seq), [1, 2, 3, 4])
+      assert.equal(calls.at(-2)?.path, '/conversations/c/messages?after_seq=1&limit=100')
+      assert.deepEqual(worker.refusals, [])
+    } finally { await worker.deactivate() }
+    mock.timers.tick(60_000)
+    assert.equal(sockets.length, 2)
+  } finally { mock.timers.reset() }
+})
+
 const profile = { username: 'bob', type: 'human', display_name: 'Bob', avatar_url: 'https://private/avatar' } as const
 const friend: Friend = { ...profile, user_id: 'other', remark: '', bio: 'Hello', online: true, created_at: stamp }
 const bob = { ...profile, id: friend.user_id, bio: friend.bio }
@@ -508,6 +597,7 @@ async function primeCache() {
     for (let seq = 1; seq <= 70; seq++) {
       const message = {
         ...historyRow(seq), accessToken: 'jwt-test', refresh_token: 'psr_test', password: 'private', personalKey: 'psc_fake',
+        summary: '摘要' + seq,
         media: [{ id: 'p', kind: 'image', url: 'https://private', thumbnail_url: 'private' }],
       }
       first.emit('message.new', { conversation_id: 'c', message })
@@ -519,6 +609,7 @@ async function primeCache() {
   assert.equal(first.host.callsOf('storage.set').length, 1)
   const { storage, secrets } = first.host.data()
   assert.doesNotMatch(JSON.stringify(storage), /jwt-test|psr_test|private|psc_fake|accessToken|personalKey|消息59/)
+  assert.doesNotMatch(JSON.stringify(storage), /摘要59/)
   return { storage, session: String(secrets.userSession) }
 }
 
@@ -533,6 +624,8 @@ test('worker reload serves 50 ordered messages without HTTP, then reconciles del
     assert.equal(cached?.selected, 'c')
     assert.equal(cached?.page?.messages.length, 50)
     assert.equal(cached?.conversations[0].last_seq, 70)
+    assert.equal(cached?.conversations[0].last_message?.summary, '摘要70')
+    assert.equal(cached?.page?.messages.at(-1)?.summary, '摘要70')
     const page = await worker.request('chat.cachedMessages', { convId: 'c' })
     assert.equal(page.has_more, true)
     assert.deepEqual(page.messages.map(m => m.seq), Array.from({ length: 50 }, (_, i) => i + 21))
