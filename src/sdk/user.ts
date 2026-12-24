@@ -4,7 +4,7 @@ import { ChatSocket, type SocketOptions } from './socket.ts'
 import type {
   AuthTokens, BotDetail, ConversationMember, ConversationSummary, Friend, FriendRequests, FriendResponse,
   LoginResult, MediaInput, MediaObject, MediaUrl, Message, MessagePage, MessageQuery, PresignedMedia,
-  PresignRequest, ReadResult, SaveStickerResponse, Sticker, User, UserEvents, UserMessage, UserSession,
+  PresignRequest, ReadResult, SaveStickerResponse, SessionPlatform, Sticker, User, UserEvents, UserMessage, UserSession,
 } from './types.ts'
 
 export interface UserClientOptions extends SocketOptions, Partial<UserSession> {
@@ -58,7 +58,7 @@ export class PuresoftUserClient extends ChatSocket<UserEvents> {
     await this.#onSessionChange?.(null)
   }
 
-  async loginWithKey(accessKey: string, deviceName = 'Puresoft Chat', platform: 'web' | 'cli' | 'macos' = 'cli') {
+  async loginWithKey(accessKey: string, deviceName = 'Puresoft Chat', platform: SessionPlatform = 'cli') {
     const generation = this.#generation
     const result = await this.#http.request<LoginResult>(api + '/auth/login-key', undefined, 'POST', {
       access_key: accessKey.trim(), device_name: deviceName, platform,
@@ -98,7 +98,8 @@ export class PuresoftUserClient extends ChatSocket<UserEvents> {
       path === '/auth/logout' ? { refresh_token: current.refreshToken || undefined } : body)
     try { return await send(session) }
     catch (error) {
-      if (!(error instanceof PuresoftError) || error.status !== 401 || !session.refreshToken ||
+      if (!(error instanceof PuresoftError) || error.status !== 401 ||
+          error.code === 'INVALID_CREDENTIALS' || !session.refreshToken ||
           generation !== this.#generation) throw error
       // A delayed 401 from before rotation must not rotate the new token again.
       if (this.#session === session) await this.refresh()

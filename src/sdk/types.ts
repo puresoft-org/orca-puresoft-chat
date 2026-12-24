@@ -140,6 +140,8 @@ export interface User extends UserProfileUpdate {
   email?: string
   key_hint?: string
   has_access_key?: boolean
+  has_password?: boolean
+  has_personal_key?: boolean
 }
 
 export interface Friend extends Omit<SenderSummary, 'id'> {
@@ -169,6 +171,7 @@ export type MessageQuery = { beforeSeq?: number; afterSeq?: number; limit?: numb
 export type MessagePage = { messages: Message[]; has_more: boolean }
 export type ReadResult = { conversation_id: string; last_read_seq: number; unread_count: number }
 export type UserMessage = Omit<SendMessage, 'status'>
+export type SessionPlatform = 'macos' | 'windows' | 'linux' | 'android' | 'ios' | 'web' | 'cli' | 'unknown'
 export type UserSession = { accessToken: string; refreshToken: string }
 export type AuthTokens = { access_token: string; refresh_token: string; expires_in: number }
 export type LoginResult = AuthTokens & { user: User }

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { mock } from 'node:test'
+import * as entry from './worker.ts'
 import { mockHost, mountWorker, test } from 'orca/testing'
 import { startChatWorker } from './chat-worker.ts'
 import { PuresoftUserClient, type UserClientOptions } from './sdk/user.ts'
@@ -16,7 +18,7 @@ const clip = Buffer.concat([Buffer.from('1a45dfa3', 'hex'), Buffer.alloc(600 * 1
 const incoming = [{ id: 'request', status: 'pending' }, { id: 'old', status: 'accepted' }]
 
 async function setup(saved = '', revoked = false, fail = false, options: {
-  storage?: Record<string, unknown>; history?: Message[]; serverUrl?: string; broken?: boolean; friends?: Friend[]
+  storage?: Record<string, unknown>; history?: Message[]; serverUrl?: string; broken?: boolean; friends?: Friend[]; deviceName?: string
 } = {}) {
   const host = mockHost({
     storage: JSON.parse(JSON.stringify(options.storage ?? {})),
@@ -120,7 +122,7 @@ async function setup(saved = '', revoked = false, fail = false, options: {
   }
   let stop: ReturnType<typeof startChatWorker>
   const worker = await mountWorker({
-    default(orca) { stop = startChatWorker(orca, createClient) },
+    default(orca) { stop = startChatWorker(orca, createClient, options.deviceName) },
     deactivate() { return stop() },
   }, { host })
   function emit(event: string, data: unknown) {
@@ -131,6 +133,45 @@ async function setup(saved = '', revoked = false, fail = false, options: {
 
 const login = { accessKey: 'psc_fake' }
 const saved = JSON.stringify(credentials)
+
+test('the sidebar contributes only chat and serverUrl', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
+  assert.equal(manifest.id, 'puresoft-chat')
+  assert.deepEqual(manifest.capabilities.map((c: { kind: string }) => c.kind),
+    ['storage:own', 'secrets:own', 'settings:own', 'workspace:read'])
+  assert.deepEqual(Object.keys(manifest.contributes).sort(), ['panels', 'settings'])
+  assert.deepEqual(manifest.contributes.settings.map((s: { key: string }) => s.key), ['serverUrl'])
+  assert.deepEqual(manifest.contributes.panels.map((p: { id: string }) => p.id), ['chat'])
+})
+
+test('the entry ignores legacy settings and exposes only chat requests', async () => {
+  const host = mockHost({ settings: { botMappings: '[]' }, secrets: { legacy: 'unused' } })
+  const worker = await mountWorker(entry, { host })
+  try {
+    assert.deepEqual(await worker.request('chat.getBootstrap'), { status: 'signedOut' })
+    for (const rpc of ['getState', 'saveToken', 'deleteToken', 'reconnect', 'sendTestNotification']) {
+      await assert.rejects(worker.request(rpc), { code: 'unknown_method' })
+    }
+    assert.deepEqual(host.data().secrets, { legacy: 'unused' })
+    assert.doesNotMatch(JSON.stringify(host.calls), /botToken|botMappings|replyTerminal|notifyBotId/)
+    assert.deepEqual(worker.posts, [])
+    assert.equal(host.callsOf('statusBar.update').length, 0)
+    assert.equal(host.callsOf('notifications.show').length, 0)
+    assert.deepEqual(worker.refusals, [])
+  } finally { await worker.deactivate() }
+})
+
+test('key login reports the host device name and defaults to Orca', async () => {
+  for (const deviceName of [undefined, 'Example Host']) {
+    const { worker, calls } = await setup('', false, false, { deviceName })
+    try {
+      await worker.request('chat.getBootstrap')
+      await worker.request('chat.loginKey', login)
+      const body = calls.find(call => call.path === '/auth/login-key')?.body as { device_name: string }
+      assert.equal(body.device_name, deviceName ?? 'Orca · Puresoft Chat')
+    } finally { await worker.deactivate() }
+  }
+})
 
 test('chat starts signed out, keeps key and tokens out of posts, logs and storage, logs out', async () => {
   const { worker, calls, host, sockets } = await setup()

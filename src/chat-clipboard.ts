@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
-import { open } from 'node:fs/promises'
+import { lstat, open } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { promisify } from 'node:util'
 import { attachmentLimit, imageMime, uploadLimit } from './chat-protocol.ts'
@@ -60,9 +60,84 @@ function clipboardImages(board, limit) {
 }
 `
 
+function buildWindowsClipboardScript(limit: number): string {
+  return [
+    'Add-Type -AssemblyName System.Windows.Forms',
+    'Add-Type -AssemblyName System.Drawing',
+    '$rows = New-Object System.Collections.ArrayList',
+    'function Make-ThumbBase64([System.Drawing.Image]$img) {',
+    '  $scale = [Math]::Min(1.0, 80.0 / [Math]::Max(1, [Math]::Max($img.Width, $img.Height)))',
+    '  $w = [Math]::Max(1, [int][Math]::Round($img.Width * $scale))',
+    '  $h = [Math]::Max(1, [int][Math]::Round($img.Height * $scale))',
+    '  $bmp = [System.Drawing.Bitmap]::new($w, $h)',
+    '  try {',
+    '    $g = [System.Drawing.Graphics]::FromImage($bmp)',
+    '    try {',
+    '      $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic',
+    '      $g.DrawImage($img, 0, 0, $w, $h)',
+    '    } finally { $g.Dispose() }',
+    '    $ms = New-Object System.IO.MemoryStream',
+    '    try {',
+    '      $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)',
+    '      return [Convert]::ToBase64String($ms.ToArray())',
+    '    } finally { $ms.Dispose() }',
+    '  } finally { $bmp.Dispose() }',
+    '}',
+    'if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {',
+    '  $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)',
+    '  foreach ($p in [System.Windows.Forms.Clipboard]::GetFileDropList()) {',
+    `    if ($rows.Count -ge ${limit}) { break }`,
+    '    if (-not ($p -match "\\.(png|jpe?g|webp|gif|heic)$")) { continue }',
+    '    if ($p -notmatch "^[a-z]:[\\\\/]") { continue }',
+    '    if (-not $seen.Add($p)) { continue }',
+    '    try {',
+    '      $fi = [System.IO.FileInfo]::new($p)',
+    `      if (-not $fi.Exists -or $fi.Length -le 0 -or $fi.Length -gt ${uploadLimit}) { continue }`,
+    '      if (($fi.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }',
+    '      $preview = ""',
+    '      try {',
+    '        $img = [System.Drawing.Image]::FromFile($p)',
+    '        try { $preview = Make-ThumbBase64 $img } finally { $img.Dispose() }',
+    '      } catch { $preview = "" }',
+    '      if ($preview.Length -le 65536) { [void]$rows.Add(@{ path = $p; preview = $preview }) }',
+    '    } catch {}',
+    '  }',
+    '} elseif ([System.Windows.Forms.Clipboard]::ContainsImage()) {',
+    '  $img = [System.Windows.Forms.Clipboard]::GetImage()',
+    '  if ($null -ne $img) {',
+    '    try {',
+    '      $ms = New-Object System.IO.MemoryStream',
+    '      try {',
+    '        $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)',
+    '        $bytes = $ms.ToArray()',
+    `        if ($bytes.Length -gt 0 -and $bytes.Length -le ${uploadLimit}) {`,
+    '          $preview = Make-ThumbBase64 $img',
+    '          if ($preview.Length -le 65536) {',
+    '            [void]$rows.Add(@{ data = [Convert]::ToBase64String($bytes); preview = $preview })',
+    '          }',
+    '        }',
+    '      } finally { $ms.Dispose() }',
+    '    } finally { $img.Dispose() }',
+    '  }',
+    '}',
+    '$json = ConvertTo-Json -InputObject @($rows) -Compress -Depth 3',
+    '[Console]::Out.Write([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json)))',
+  ].join('\n')
+}
+
 export type ClipboardSource = { bytes: Buffer; filename: string; preview: string }
 
 async function readFileImage(path: string) {
+  if (process.platform === 'win32') {
+    const info = await lstat(path)
+    if (info.isSymbolicLink() || !info.isFile() || info.size <= 0 || info.size > uploadLimit) return
+    const file = await open(path, constants.O_RDONLY)
+    try {
+      const stat = await file.stat()
+      if (stat.isFile() && stat.size > 0 && stat.size <= uploadLimit) return await file.readFile()
+    } finally { await file.close() }
+    return
+  }
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const info = await file.stat()
@@ -70,13 +145,34 @@ async function readFileImage(path: string) {
   } finally { await file.close() }
 }
 
+async function readRawClipboardRows(limit: number, signal: AbortSignal): Promise<{ path?: string; data?: string; preview: string }[]> {
+  if (process.platform === 'darwin') {
+    const script = pasteboardReader + `\nclipboardImages($.NSPasteboard.generalPasteboard, ${limit})`
+    const { stdout } = await promisify(execFile)('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], {
+      signal, timeout: 15000, maxBuffer: 22 * 1024 * 1024,
+    })
+    return JSON.parse(stdout)
+  }
+  if (process.platform === 'win32') {
+    const encoded = Buffer.from(buildWindowsClipboardScript(limit), 'utf16le').toString('base64')
+    const { stdout } = await promisify(execFile)('powershell.exe', [
+      '-STA', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
+      '-EncodedCommand', encoded,
+    ], {
+      signal, timeout: 15000, windowsHide: true, maxBuffer: 28 * 1024 * 1024,
+    })
+    const trimmed = stdout.trim()
+    if (!trimmed) return []
+    const parsed = JSON.parse(Buffer.from(trimmed, 'base64').toString('utf8'))
+    return Array.isArray(parsed) ? parsed : []
+  }
+  return []
+}
+
 export async function readClipboardImages(limit: number, signal: AbortSignal) {
-  if (process.platform !== 'darwin' || !Number.isInteger(limit) || limit < 1 || limit > attachmentLimit) return []
-  const script = pasteboardReader + `\nclipboardImages($.NSPasteboard.generalPasteboard, ${limit})`
-  const { stdout } = await promisify(execFile)('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], {
-    signal, timeout: 15000, maxBuffer: 22 * 1024 * 1024,
-  })
-  const rows: { path?: string; data?: string; preview: string }[] = JSON.parse(stdout)
+  if ((process.platform !== 'darwin' && process.platform !== 'win32') ||
+      !Number.isInteger(limit) || limit < 1 || limit > attachmentLimit) return []
+  const rows = await readRawClipboardRows(limit, signal)
   const images: ClipboardSource[] = []
   for (const row of rows) {
     signal.throwIfAborted()
@@ -85,7 +181,7 @@ export async function readClipboardImages(limit: number, signal: AbortSignal) {
     const mime = imageMime(bytes)
     if (!mime) continue
     const filename = row.path ? basename(row.path) : 'clipboard.' + mime.slice(6)
-    images.push({ bytes, filename, preview: 'data:image/png;base64,' + row.preview })
+    images.push({ bytes, filename, preview: row.preview ? 'data:image/png;base64,' + row.preview : '' })
   }
   return images
 }

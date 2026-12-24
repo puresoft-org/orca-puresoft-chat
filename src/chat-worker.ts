@@ -61,7 +61,11 @@ async function contacts(client: PuresoftUserClient): Promise<Contacts> {
   return panelData({ friends, bots, ...requests })
 }
 
-export function startChatWorker(orca: OrcaWorkerApi, create: UserFactory = options => new PuresoftUserClient(options)) {
+export function startChatWorker(
+  orca: OrcaWorkerApi,
+  create: UserFactory = options => new PuresoftUserClient(options),
+  deviceName = 'Orca · Puresoft Chat',
+) {
   let active: Connection | undefined
   let serverUrl = ''
   let stopped = false
@@ -266,7 +270,7 @@ export function startChatWorker(orca: OrcaWorkerApi, create: UserFactory = optio
     if (active) throw new Error('请先退出当前账号')
     const client = start()
     try {
-      await client.loginWithKey(accessKey, 'Orca · Puresoft Chat', process.platform === 'darwin' ? 'macos' : 'cli')
+      await client.loginWithKey(accessKey, deviceName, process.platform === 'darwin' ? 'macos' : 'cli')
       if (stopped || !isActive(client)) throw new Error()
       client.connect()
     } catch (error) {
