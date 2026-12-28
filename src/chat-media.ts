@@ -1,9 +1,9 @@
 import type { MediaObject } from './sdk/types.ts'
 import { bindLightbox } from './chat-lightbox.ts'
 import { attachmentName } from './chat-media-mode.ts'
-import { videoLimit } from './chat-protocol.ts'
+import { videoLimit, videoTypes } from './chat-protocol.ts'
 import { mediaRequest } from './chat-upload.ts'
-import { pasteImages, type AddImages, type Attachment } from './chat-attachments.ts'
+import { isVideo, pasteImages, type AddImages, type Attachment } from './chat-attachments.ts'
 import { action, element, get, icon, openExternal, toast } from './chat-view.ts'
 
 const { plugin } = window.orca
@@ -53,7 +53,7 @@ function drain() {
     const photo = button.classList.contains('photo')
     const click = button.onclick
     button.disabled = true
-    button.textContent = photo ? '载入图片…' : '…'
+    if (!button.firstElementChild) button.textContent = photo ? '载入图片…' : '…'
     void loadImage(button.dataset.id!, button).then(image => {
       if (image) button.replaceChildren(image)
     }).catch(() => {
@@ -153,7 +153,7 @@ async function playVideo(media: MediaObject) {
       if (offset >= total) break
       status.textContent = '正在载入视频 ' + Math.floor(100 * offset / total) + '%'
     }
-    const type = ['video/mp4', 'video/quicktime', 'video/webm'].includes(media.mime_type) ? media.mime_type : 'video/mp4'
+    const type = videoTypes.includes(media.mime_type) ? media.mime_type : 'video/mp4'
     url = URL.createObjectURL(new Blob(chunks, { type }))
     status.textContent = ''
     video.hidden = false
@@ -161,7 +161,7 @@ async function playVideo(media: MediaObject) {
   } catch { if (!signal.aborted) failed() }
 }
 
-export function attachment(media: MediaObject, inline: boolean, save: () => Promise<void>) {
+export function attachment(media: MediaObject, inline: boolean, save: () => Promise<void>, preview?: string) {
   const video = media.kind === 'video'
   const name = attachmentName(media)
   if (video || !inline) {
@@ -178,6 +178,12 @@ export function attachment(media: MediaObject, inline: boolean, save: () => Prom
     return button
   }
   const button = element('button', 'photo', '图片')
+  if (preview?.startsWith('data:image/')) {
+    const thumb = element('img')
+    thumb.src = preview
+    thumb.alt = '聊天图片'
+    button.replaceChildren(thumb)
+  }
   button.dataset.id = media.id
   button.title = '查看大图 · ' + name
   button.disabled = true
@@ -187,28 +193,40 @@ export function attachment(media: MediaObject, inline: boolean, save: () => Prom
   return button
 }
 
-export function discardAttachments(images: Attachment[]) {
-  const ids = images.flatMap(image => 'clipboardId' in image ? [image.clipboardId] : [])
+export function discardAttachments(items: Attachment[]) {
+  for (const item of items) {
+    if (item.preview.startsWith('blob:')) URL.revokeObjectURL(item.preview)
+  }
+  const ids = items.flatMap(item => 'clipboardId' in item ? [item.clipboardId] : [])
   if (ids.length) void plugin.request('chat.discardClipboardImages', { ids }).catch(() => {})
 }
 
-export function showAttachments(images: Attachment[], busy: boolean, remove: (index: number) => void) {
+export function localPreview(item: Pick<Attachment, 'preview'>, video = false) {
+  const tile = element('div', 'attachment')
+  if (video) {
+    const clip = element('video')
+    clip.muted = true
+    clip.preload = 'metadata'
+    clip.src = item.preview
+    clip.setAttribute('aria-label', '待发送视频')
+    tile.append(clip, icon('play'))
+  } else if (item.preview) {
+    const thumb = element('img')
+    thumb.src = item.preview
+    thumb.alt = '待发送图片'
+    thumb.onerror = () => thumb.replaceWith(icon('image'))
+    tile.append(thumb)
+  } else tile.append(icon('image'))
+  return tile
+}
+
+export function showAttachments(items: Attachment[], remove: (index: number) => void) {
   const strip = get('#attachments')
-  strip.hidden = !images.length
-  strip.replaceChildren(...images.map((image, index) => {
-    const tile = element('div', 'attachment')
-    if (image.preview) {
-      const thumb = element('img')
-      thumb.src = image.preview
-      thumb.alt = '待发送图片 ' + (index + 1)
-      tile.append(thumb)
-    } else {
-      tile.append(icon('image'))
-      if ('file' in image) tile.title = image.file.name
-    }
-    const close = action('移除图片 ' + (index + 1), () => remove(index), '', 'close')
-    close.disabled = busy
-    tile.append(close)
+  strip.hidden = !items.length
+  strip.replaceChildren(...items.map((item, index) => {
+    const tile = localPreview(item, isVideo(item))
+    if ('file' in item) tile.title = item.file.name
+    tile.append(action('移除附件 ' + (index + 1), () => remove(index), '', 'close'))
     return tile
   }))
 }

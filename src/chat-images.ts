@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   attachmentLimit, checkSticker, imageChunk, imageDownloadChunk, imageFilename, imageMime, imageTypes,
-  stickerLimit, stickerTypes, uploadLimit, videoLimit,
+  stickerLimit, stickerTypes, uploadLimit, videoLimit, videoMime, videoTypes,
   type ClipboardImage, type ImagePart, type ImageUpload,
 } from './chat-protocol.ts'
 import { readClipboardImages, type ClipboardSource } from './chat-clipboard.ts'
@@ -11,12 +11,12 @@ const maxImage = 25 * 1024 * 1024
 // Leave space for two concurrent full-size downloads after base64 encoding.
 const cacheBudget = 72 * 1024 * 1024
 
-type Kind = 'image' | 'sticker'
+type Kind = 'image' | 'sticker' | 'video'
 type Upload = Pick<ImagePart, 'convId' | 'filename' | 'mimeType'> & {
   kind: Kind
   chunks: Buffer[]
   size: number
-  touched: number
+  expiry?: NodeJS.Timeout
 }
 
 /** All cached data and unfinished uploads are scoped to a single login. */
@@ -33,7 +33,10 @@ export class ChatImages {
     private readonly signal: AbortSignal,
     private readonly readImages = readClipboardImages,
   ) {
-    signal.addEventListener('abort', () => this.releaseVideo(), { once: true })
+    signal.addEventListener('abort', () => {
+      this.releaseVideo()
+      for (const id of this.uploads.keys()) this.discardUpload(id)
+    }, { once: true })
   }
 
   async readClipboard(limit: number) {
@@ -58,7 +61,7 @@ export class ChatImages {
     return null
   }
 
-  private async sendImage(bytes: Buffer, filename: string, mime: string, kind: Kind) {
+  private async sendMedia(bytes: Buffer, filename: string, mime: string, kind: Kind) {
     this.signal.throwIfAborted()
     if (kind === 'sticker') checkSticker(mime, bytes.length)
     const media = await this.client.uploadMedia({
@@ -75,46 +78,57 @@ export class ChatImages {
     return (await this.client.saveSticker(id)).sticker
   }
 
-  async uploadAttachment(input: ImageUpload, kind: Kind = 'image') {
-    if (!('clipboardId' in input)) return this.upload(input, kind)
+  async uploadAttachment(input: ImageUpload, kind?: 'image' | 'sticker') {
+    if (!('clipboardId' in input)) {
+      return this.upload(input, kind ?? (videoTypes.includes(input.mimeType) ? 'video' : 'image'))
+    }
     const image = this.clipboard.get(input.clipboardId)
     if (!image) throw new Error('请重新粘贴图片')
     const { bytes, filename } = image
     const mime_type = imageMime(bytes)
     if (!mime_type) throw new Error('图片格式不支持')
-    return this.sendImage(bytes, filename, mime_type, kind)
+    return this.sendMedia(bytes, filename, mime_type, kind ?? 'image')
+  }
+
+  discardUpload(id: string) {
+    clearTimeout(this.uploads.get(id)?.expiry)
+    this.uploads.delete(id)
+    return null
   }
 
   private async upload({ uploadId, convId, offset, data, final, mimeType, filename }: ImagePart, kind: Kind) {
-    const now = Date.now()
-    for (const [id, upload] of this.uploads) {
-      if (now - upload.touched > 90_000) this.uploads.delete(id)
-    }
-    const allowed = kind === 'sticker' ? stickerTypes : imageTypes
+    const allowed = kind === 'sticker' ? stickerTypes : kind === 'video' ? videoTypes : imageTypes
     if (!allowed.includes(mimeType) || !uploadId || uploadId.length > 64 || typeof filename !== 'string' ||
         !Number.isSafeInteger(offset) || offset < 0 || typeof final !== 'boolean' ||
         !data || data.length > imageChunk || data.length % 4 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(data)) {
-      throw new Error('无效图片')
+      throw new Error(kind === 'video' ? '无效视频' : '无效图片')
     }
-    if (!offset && this.uploads.size < 2) {
-      this.uploads.set(uploadId, { kind, convId, mimeType, filename, chunks: [], size: 0, touched: now })
+    if (!offset && !this.uploads.has(uploadId) && this.uploads.size < 2) {
+      this.uploads.set(uploadId, { kind, convId, mimeType, filename, chunks: [], size: 0 })
     }
     const upload = this.uploads.get(uploadId)
     if (!upload || upload.kind !== kind || upload.convId !== convId || upload.mimeType !== mimeType ||
-        upload.filename !== filename || offset !== upload.size) throw new Error('请重新发送图片')
+        upload.filename !== filename || offset !== upload.size) throw new Error('请重新发送附件')
     const bytes = Buffer.from(data, 'base64')
     upload.size += bytes.length
-    if (upload.size > (kind === 'sticker' ? stickerLimit : uploadLimit)) {
-      this.uploads.delete(uploadId)
+    if (upload.size > (kind === 'sticker' ? stickerLimit : kind === 'video' ? videoLimit : uploadLimit)) {
+      this.discardUpload(uploadId)
+      if (kind === 'video') throw new Error('视频超过 200 MiB')
       throw new Error(kind === 'sticker' ? '表情包不能超过 5 MiB' : '图片超过 15 MiB')
     }
     upload.chunks.push(bytes)
-    upload.touched = now
-    if (!final) return null
+    clearTimeout(upload.expiry)
+    if (!final) {
+      upload.expiry = setTimeout(() => this.discardUpload(uploadId), 90_000).unref()
+      return null
+    }
     this.uploads.delete(uploadId)
-    const image = Buffer.concat(upload.chunks, upload.size)
-    if (imageMime(image) !== mimeType) throw new Error('图片类型不匹配')
-    return this.sendImage(image, filename, mimeType, kind)
+    const media = Buffer.concat(upload.chunks, upload.size)
+    upload.chunks.length = 0
+    if (kind === 'video') {
+      if (videoMime(media) !== mimeType) throw new Error('视频类型不匹配')
+    } else if (imageMime(media) !== mimeType) throw new Error('图片类型不匹配')
+    return this.sendMedia(media, filename, mimeType, kind)
   }
 
   private async download(id: string) {

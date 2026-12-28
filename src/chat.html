@@ -95,11 +95,11 @@
         </section>
         <button id="latest" hidden>新消息 ↓</button>
         <div id="quote" hidden><span></span><button data-icon="close" title="取消回复"></button></div>
-        <div id="attachments" role="group" aria-label="待发送图片" hidden></div>
+        <div id="attachments" role="group" aria-label="待发送附件" hidden></div>
         <textarea id="input" rows="1" maxlength="32768" placeholder="发送消息…" aria-label="消息输入框"></textarea>
         <div class="tools">
-          <input id="picker" type="file" accept="image/*,.heic,.tif,.tiff,.bmp" hidden multiple>
-          <button data-icon="image" id="picture" title="添加图片"></button>
+          <input id="picker" type="file" accept="image/*,.heic,.tif,.tiff,.bmp,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v" hidden multiple>
+          <button data-icon="image" id="picture" title="添加图片或视频"></button>
           <button data-icon="smile" id="express" title="表情与表情包" aria-haspopup="dialog" aria-controls="expressions" aria-expanded="false"></button>
           <button data-icon="branch" id="workspace" title="插入当前工作区和分支"></button>
           <button data-icon="at" id="mention" title="提及成员"></button>
@@ -108,7 +108,7 @@
           <button data-icon="send" id="send" class="primary" title="发送（Enter），Shift + Enter 换行"></button>
         </div>
       </footer>
-      <div id="drop" hidden>松开添加图片</div>
+      <div id="drop" hidden>松开添加图片或视频</div>
     </section>
   </main>
   <dialog id="sheet" aria-labelledby="sheetTitle">

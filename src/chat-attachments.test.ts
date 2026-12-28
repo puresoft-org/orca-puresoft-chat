@@ -4,10 +4,10 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'orca/testing'
-import { imageMessage, normalizeFile, pasteImages, prepareAttachments, type Attachment } from './chat-attachments.ts'
+import { imageMessage, normalizeFile, pasteImages, prepareAttachments, videoAttachment, type Attachment } from './chat-attachments.ts'
 import { pasteboardReader } from './chat-clipboard.ts'
 import { ChatImages } from './chat-images.ts'
-import { imageMime, type ClipboardImage } from './chat-protocol.ts'
+import { imageMime, videoLimit, videoMime, type ClipboardImage } from './chat-protocol.ts'
 import type { PuresoftUserClient } from './sdk/user.ts'
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGNoWL0MD2IYlcaGAPMNtaW1v1hDAAAAAElFTkSuQmCC'
@@ -169,4 +169,29 @@ if (process.platform === 'darwin') test('AppKit reads PNG, TIFF, original GIFs a
     assert.equal(finder[0].path, path)
     for (const rows of [raw, tiff, finder]) assert.equal(imageMime(Buffer.from(rows[0].preview, 'base64')), 'image/png')
   } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test('videos accept MP4, MOV or WebM only and keep a single attachment with its caption and reply', async () => {
+  for (const [filename, bytes, mime] of [
+    ['a.mp4', Buffer.from('0000ftypisom'), 'video/mp4'],
+    ['b.MOV', Buffer.from('0000ftypqt  '), 'video/quicktime'],
+    ['c.webm', Buffer.from('1a45dfa3', 'hex'), 'video/webm'],
+  ] as const) {
+    const source = new File([bytes], filename)
+    assert.equal(videoMime(bytes), mime)
+    const item = videoAttachment(source)
+    try {
+      assert.equal('file' in item && item.file.type, mime)
+      assert.match(item.preview, /^blob:/)
+      assert.deepEqual(paste([source], [source]).calls[0].files, [source])
+      await assert.rejects(imageMessage([item, native], '', 'id', undefined, async () => assert.fail()))
+      await assert.rejects(imageMessage([item], '字'.repeat(4001), 'id', undefined, async () => assert.fail()))
+      assert.deepEqual(await imageMessage([item], '说明', 'id', 'reply', async () => 'clip'), {
+        type: 'video', media_ids: ['clip'], content: '说明', client_msg_id: 'id', reply_to_id: 'reply',
+      })
+    } finally { URL.revokeObjectURL(item.preview) }
+  }
+  assert.equal(videoMime(Buffer.from('0000ftypheic')), undefined)
+  assert.throws(() => videoAttachment(new File(['data'], 'a.avi', { type: 'video/avi' })))
+  assert.throws(() => videoAttachment({ size: videoLimit + 1 } as File), /200 MiB/)
 })

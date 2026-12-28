@@ -29,34 +29,41 @@ export async function mediaRequest<T>(request: () => Promise<T>, signal?: AbortS
   }
 }
 
-async function uploadParts<T>(convId: string, image: Attachment, signal: AbortSignal,
+async function uploadParts<T>(plugin: PluginBridgeApi, convId: string, image: Attachment, signal: AbortSignal,
   upload: (part: ImageUpload) => Promise<T | null>,
 ) {
   if ('clipboardId' in image) {
     const id = await upload({ clipboardId: image.clipboardId })
-    if (!id) throw new Error('未收到图片 ID')
+    if (!id) throw new Error('未收到附件 ID')
     return id
   }
   const { file } = image
   const uploadId = messageId()
   const step = imageChunk * 3 / 4
   const filename = imageFilename(file.name, file.type)
-  for (let offset = 0; offset < file.size; offset += step) {
-    signal.throwIfAborted()
-    const bytes = new Uint8Array(await file.slice(offset, offset + step).arrayBuffer())
-    signal.throwIfAborted()
-    let chars = ''
-    for (let i = 0; i < bytes.length; i += 8192) chars += String.fromCharCode(...bytes.subarray(i, i + 8192))
-    const id = await upload({
-      convId, uploadId, offset, data: btoa(chars), filename, mimeType: file.type, final: offset + step >= file.size,
-    })
-    if (id) return id
+  try {
+    for (let offset = 0; offset < file.size; offset += step) {
+      signal.throwIfAborted()
+      const bytes = new Uint8Array(await file.slice(offset, offset + step).arrayBuffer())
+      signal.throwIfAborted()
+      let chars = ''
+      for (let i = 0; i < bytes.length; i += 8192) chars += String.fromCharCode(...bytes.subarray(i, i + 8192))
+      const id = await upload({
+        convId, uploadId, offset, data: btoa(chars), filename, mimeType: file.type, final: offset + step >= file.size,
+      })
+      if (id) return id
+    }
+    throw new Error('未收到附件 ID')
+  } catch (error) {
+    if (!signal.aborted) {
+      await plugin.request('chat.discardUpload', { uploadId }).catch(() => {})
+    }
+    throw error
   }
-  throw new Error('未收到图片 ID')
 }
 
 export function uploadAttachment(plugin: PluginBridgeApi, convId: string, image: Attachment, signal: AbortSignal) {
-  return uploadParts(convId, image, signal, part =>
+  return uploadParts(plugin, convId, image, signal, part =>
     mediaRequest(() => plugin.request('chat.uploadAttachment', part, options), signal))
 }
 
@@ -68,7 +75,7 @@ export async function uploadSticker(plugin: PluginBridgeApi, convId: string, ima
     if (file.type && file.type !== mime) throw new Error('图片类型不匹配')
     if (!file.type) image = { ...image, file: new File([file], file.name, { type: mime }) }
   }
-  return uploadParts(convId, image, signal, part =>
+  return uploadParts(plugin, convId, image, signal, part =>
     mediaRequest(() => plugin.request('chat.uploadSticker', part, options), signal))
 }
 

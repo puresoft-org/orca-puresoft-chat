@@ -741,3 +741,32 @@ test('worker requires the same keychain account and server, clears on revocation
     } finally { await worker.deactivate() }
   }
 })
+
+test('video chunks presign as video, PUT the original bytes and send one captioned reply', async () => {
+  const { worker, calls } = await setup(saved)
+  try {
+    await worker.request('chat.getBootstrap')
+    const part = { convId: 'c', uploadId: 'video', filename: 'clip.webm', mimeType: 'video/webm',
+      data: clip.subarray(0, 12000).toString('base64'), offset: 0, final: false }
+    await assert.rejects(worker.request('chat.uploadSticker', part))
+    await assert.rejects(worker.request('chat.uploadAttachment', { ...part, final: true, mimeType: 'video/mp4' }))
+    await assert.rejects(worker.request('chat.uploadAttachment', { ...part, mimeType: 'video/avi' }))
+    await worker.request('chat.uploadAttachment', part)
+    await worker.request('chat.discardUpload', { uploadId: part.uploadId })
+    await assert.rejects(worker.request('chat.uploadAttachment', { ...part, offset: 12000 }))
+    const step = imageChunk * 3 / 4
+    let id
+    for (let offset = 0; offset < clip.length; offset += step) {
+      id = await worker.request('chat.uploadAttachment', { ...part, offset,
+        final: offset + step >= clip.length, data: clip.subarray(offset, offset + step).toString('base64') })
+    }
+    assert.ok(id)
+    assert.deepEqual(calls.filter(c => c.path === '/media/presign').map(c => c.body), [
+      { kind: 'video', mime_type: 'video/webm', filename: 'clip.webm', size_bytes: clip.length },
+    ])
+    assert.deepEqual(calls.filter(c => c.method === 'PUT').map(c => [c.body, c.bearer]), [[clip, null]])
+    const payload = { type: 'video' as const, client_msg_id: 'clip', content: '视频附文', reply_to_id: 'ref', media_ids: [id] }
+    await worker.request('chat.sendMessage', { convId: 'c', payload })
+    assert.deepEqual(calls.filter(c => c.path.endsWith('/messages')).map(c => c.body), [payload])
+  } finally { await worker.deactivate() }
+})

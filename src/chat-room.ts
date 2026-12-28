@@ -1,11 +1,13 @@
 import type { ConversationSummary, Message, MessagePage, UserEvents } from './sdk/types.ts'
-import { action, confirmAction, copyText, element, get, icon } from './chat-view.ts'
-import { attachment, forgetImages } from './chat-media.ts'
+import { action, confirmAction, copyText, element, get, icon, markdown } from './chat-view.ts'
+import { attachment, forgetImages, localPreview } from './chat-media.ts'
 import { attachmentName, bindMediaMode } from './chat-media-mode.ts'
 import { bindDisclosure, groupTurns, isNotice, receipt } from './chat-turns.ts'
 import { renderMessageText } from './chat-stream.ts'
 import { shouldCollapseBotMessage } from './chat-collapse.ts'
-import { createComposer } from './chat-composer.ts'
+import { createComposer, disposeDraft } from './chat-composer.ts'
+import { createOutbox, type Outgoing } from './chat-outbox.ts'
+import { isVideo } from './chat-attachments.ts'
 import { renameSender } from './chat-profiles.ts'
 
 const { plugin } = window.orca
@@ -24,8 +26,10 @@ export function time(date: string, includeClock = false) {
 }
 
 export function createRoom(receive: (message: Message) => void, changed: () => void) {
-  const composer = createComposer(receive)
-  const rows = new Map<number, { message: Message; node: HTMLElement; turn?: ReturnType<typeof createTurn> }>()
+  const outbox = createOutbox(plugin, receive, localChanged, disposeDraft)
+  const composer = createComposer(outbox.enqueue)
+  const localRows = new Map<string, ReturnType<typeof localRow>>()
+  const rows = new Map<number, { message: Message; node: HTMLElement; confirmed?: boolean; turn?: ReturnType<typeof createTurn> }>()
   const folded = new Set<string>()
   const expanded = new Set<string>()
   let botCollapseEnabled = true
@@ -129,6 +133,65 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     })
   }
 
+  function localRow(entry: Outgoing) {
+    const { draft, sticker } = entry
+    const node = element('section', 'turn mine outgoing')
+    node.dataset.clientId = entry.id
+    const item = element('article')
+    const content = element('div', 'messageContent')
+    const status = element('div', 'delivery')
+    status.setAttribute('role', 'status')
+    if (draft.reply) {
+      const ref = draft.reply
+      const text = ref.type === 'sticker' ? '[表情]' : ref.content || '附件'
+      content.append(element('div', 'blockquote', ref.sender.display_name + ' · ' + text))
+    }
+    const gallery = element('div', 'gallery')
+    if (sticker) gallery.append(localPreview(sticker))
+    content.append(gallery)
+    if (draft.text) {
+      const body = element('div', 'body')
+      body.append(markdown(draft.text))
+      content.append(body)
+    }
+    item.append(content)
+    node.append(status, item)
+    return { node, status, gallery, preparing: false }
+  }
+
+  function localChanged(entry: Outgoing, added = false) {
+    if (entry.convId !== room?.id) return
+    const current = localRows.get(entry.id)
+    if (entry.controller.signal.aborted) {
+      current?.node.remove()
+      localRows.delete(entry.id)
+      return
+    }
+    const row = current ?? localRow(entry)
+    if (!current) {
+      localRows.set(entry.id, row)
+      flow.append(row.node)
+    }
+    const { gallery, status } = row
+    const { attachments, reading, preparing } = entry.draft
+    if (!entry.sticker && (!current || row.preparing !== !!preparing || gallery.childElementCount !== attachments.length)) {
+      row.preparing = !!preparing
+      const items = reading?.length ? [...attachments, ...reading] : attachments
+      gallery.replaceChildren(...items.map(item => localPreview(item, isVideo(item))))
+    }
+    gallery.hidden = !gallery.childElementCount
+    status.classList.toggle('failed', !!entry.error)
+    if (entry.error) {
+      const retry = action('重试', () => outbox.retry(entry), '')
+      const remove = action('删除', () => outbox.remove(entry), '')
+      retry.onmousedown = remove.onmousedown = event => event.preventDefault()
+      const label = element('span', '', '发送失败')
+      label.title = entry.error
+      status.replaceChildren(label, retry, remove)
+    } else status.textContent = entry.progress
+    if (added) bottom()
+  }
+
   function regroup() {
     const turns = groupTurns(rows.values()).map(group => {
       const head = group[0]
@@ -137,21 +200,27 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
       if (!head.turn || head.turn.lastSeq !== lastSeq) {
         const turn = head.turn ??= createTurn(head.message)
         turn.lastSeq = lastSeq
+        // A new confirmation must stay visible even beside a folded older turn.
+        if (group.some(row => row.confirmed)) {
+          for (const row of group) { folded.delete(row.message.id); row.confirmed = false }
+        }
         bindDisclosure(turn.meta, turn.items, turn.hint, group.map(row => row.message.id), folded)
       }
       for (const row of group) if (row !== head) row.turn = undefined
       reconcile(head.turn.items, group.map(row => row.node))
       return head.turn.node
     })
+    for (const row of localRows.values()) turns.push(row.node)
     reconcile(flow, turns)
     receipts()
   }
 
-  function renderMedia(gallery: HTMLElement, message: Message) {
+  function renderMedia(gallery: HTMLElement, message: Message, local?: Outgoing) {
     forgetImages(gallery)
-    gallery.replaceChildren(...message.media.map(media => {
+    gallery.replaceChildren(...message.media.map((media, index) => {
       const save = () => composer.saveSticker(media)
-      const photo = attachment(media, inline, save)
+      const preview = local?.sticker?.preview ?? local?.draft.attachments[index]?.preview
+      const photo = attachment(media, inline, save, preview)
       if (message.media.length === 1 || media.kind === 'video') return photo
       const wrap = element('div', 'photoWrap')
       wrap.append(photo, action('存为表情包', save, 'savePhoto', 'saveSticker'))
@@ -183,7 +252,7 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     }
   }
 
-  function render(message: Message) {
+  function render(message: Message, local?: Outgoing) {
     const mine = message.sender_id === me
     const name = message.sender.display_name || message.sender.username
     if (isNotice(message)) {
@@ -227,7 +296,8 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     return item
   }
 
-  function upsert(message: Message) {
+  function upsert(message: Message, local = outbox.acknowledge(message)) {
+    if (local) localRows.delete(local.id)
     // History and a live recall can arrive in either order.
     if (recalled.has(message.id)) message = { ...message, status: 'recalled', content: '', summary: undefined, media: [] }
     const old = rows.get(message.seq)
@@ -245,10 +315,10 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
       }
       if (old.message.status === 'normal' && message.status === 'streaming') return
     }
-    const node = render(message)
+    const node = render(message, local)
     node.dataset.seq = String(message.seq)
     if (old) forgetImages(old.node)
-    rows.set(message.seq, { message, node })
+    rows.set(message.seq, { message, node, confirmed: !!local })
     if (message.status === 'recalled') {
       composer.recall(message.id)
       for (const row of rows.values()) {
@@ -261,10 +331,13 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
   }
 
   function incoming(message: Message) {
+    // Settle inactive rooms too. A slower POST may confirm a sequence below
+    // the cursor after a later send already arrived via the socket.
+    const local = outbox.acknowledge(message)
     if (message.conversation_id !== room?.id) return
-    if (message.seq < cursor && !rows.has(message.seq)) return
+    if (!local && message.seq < cursor && !rows.has(message.seq)) return
     const fresh = message.seq > cursor
-    if (upsert(message)) regroup()
+    if (upsert(message, local) || local) regroup()
     cursor = Math.max(cursor, message.seq)
     if (pinned || (fresh && message.sender_id === me)) bottom()
     else if (fresh) latest.hidden = false
@@ -356,6 +429,7 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     room = next
     me = self
     rows.clear()
+    localRows.clear()
     recalled.clear()
     forgetImages(flow)
     flow.replaceChildren()
@@ -366,9 +440,13 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     older.hidden = true
     header()
     composer.open(room, self)
+    if (room) for (const entry of outbox.forRoom(room.id)) localChanged(entry)
     changed()
     if (room) return hydrate(room.id, refresh, cached)
   }
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) { outbox.clear(); composer.clear() }
+  })
   get('#back').onclick = () => {
     open()
     void plugin.request('chat.cachedMessages', { convId: '' }).catch(() => {})
@@ -407,6 +485,6 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
       header()
       typingTimer = window.setTimeout(() => { typing = ''; header() }, 5000)
     },
-    reset() { open(); folded.clear(); expanded.clear(); composer.clear() },
+    reset() { open(); outbox.clear(); folded.clear(); expanded.clear(); composer.clear() },
   }
 }

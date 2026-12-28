@@ -193,7 +193,7 @@ function preview(message: Message | null) {
 function receive(message: Message, isNew = false) {
   if (!session) return
   const conv = session.conversations.find(c => c.id === message.conversation_id)
-  if (!conv) { void sync(); return }
+  if (!conv) { room.incoming(message); void sync(); return }
   // A sequence gap can also expose events lost between the worker and a kept panel.
   if (room.active?.id === conv.id && room.cursor > 0 && message.seq > room.cursor + 1 &&
       disconnectedAt?.convId !== conv.id) {

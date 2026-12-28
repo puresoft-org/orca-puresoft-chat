@@ -1,4 +1,4 @@
-import { attachmentLimit, imageMime, uploadLimit, type ClipboardImage } from './chat-protocol.ts'
+import { attachmentLimit, imageMime, uploadLimit, videoLimit, videoTypes, type ClipboardImage } from './chat-protocol.ts'
 import type { UserMessage } from './sdk/types.ts'
 
 export type Attachment = (ClipboardImage | { file: File; preview: string }) & { mediaId?: string }
@@ -9,7 +9,7 @@ export function pasteImages(event: Pick<ClipboardEvent, 'clipboardData' | 'preve
   const data = event.clipboardData
   const files = new Map<string, File>()
   function collect(file: File | null) {
-    if (!file || (file.type && !file.type.startsWith('image/') && file.type !== 'application/octet-stream')) return
+    if (!file || (file.type && !file.type.startsWith('image/') && !isVideoFile(file) && file.type !== 'application/octet-stream')) return
     // Chromium can wrap the same clipboard bytes in two Files with different timestamps.
     files.set(JSON.stringify([file.name, file.size]), file)
   }
@@ -22,6 +22,25 @@ export function pasteImages(event: Pick<ClipboardEvent, 'clipboardData' | 'preve
   if (!files.size && !fallback) return
   event.preventDefault()
   add([...files.values()], fallback)
+}
+
+export function isVideoFile(file: File) {
+  return file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name)
+}
+
+export function isVideo(item: Attachment) {
+  return 'file' in item && videoTypes.includes(item.file.type)
+}
+
+export function videoAttachment(file: File): Attachment {
+  if (!file.size || file.size > videoLimit) throw new Error('视频不能为空或超过 200 MiB')
+  if (!videoTypes.includes(file.type)) {
+    const type = /\.mov$/i.test(file.name) ? 'video/quicktime' : /\.webm$/i.test(file.name) ? 'video/webm'
+      : /\.(mp4|m4v)$/i.test(file.name) ? 'video/mp4' : ''
+    if (!type) throw new Error('视频仅支持 MP4、MOV 和 WebM')
+    file = new File([file], file.name, { type })
+  }
+  return { file, preview: URL.createObjectURL(file) }
 }
 
 export async function normalizeFile(file: File): Promise<Attachment> {
@@ -72,15 +91,17 @@ export async function prepareAttachments(files: File[], fallback: boolean, limit
   return images
 }
 
-// Retain completed media IDs in the draft so retrying a failed batch only uploads missing images.
+// Retain completed IDs on the outgoing message so retries only upload missing media.
 export async function imageMessage(images: Attachment[], content: string, clientId: string, replyId: string | undefined,
   upload: (image: Attachment, index: number) => Promise<string>,
 ): Promise<UserMessage> {
-  if (!images.length || images.length > attachmentLimit || Array.from(content).length > 4000) throw new Error('无效图片消息')
+  const video = images.some(isVideo)
+  if (!images.length || images.length > attachmentLimit || (video && images.length !== 1) ||
+      Array.from(content).length > 4000) throw new Error('无效附件消息')
   const media_ids: string[] = []
   for (const [index, image] of images.entries()) {
     image.mediaId ??= await upload(image, index)
     media_ids.push(image.mediaId)
   }
-  return { type: 'image', content, media_ids, client_msg_id: clientId, ...(replyId && { reply_to_id: replyId }) }
+  return { type: video ? 'video' : 'image', content, media_ids, client_msg_id: clientId, ...(replyId && { reply_to_id: replyId }) }
 }

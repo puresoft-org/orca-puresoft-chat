@@ -357,6 +357,7 @@ export function startChatWorker(
   handle('chat.sendTyping', (c, { convId, isTyping }) => c.sendTyping(convId, isTyping))
   handle('chat.readClipboardImages', (_, { limit }, images) => images.readClipboard(limit))
   handle('chat.discardClipboardImages', (_, { ids }, images) => images.discard(ids))
+  handle('chat.discardUpload', (_, { uploadId }, images) => images.discardUpload(uploadId))
   handle('chat.uploadAttachment', (_, input, images) => images.uploadAttachment(input))
   handle('chat.listStickers', async c => panelData(await c.listStickers()))
   handle('chat.saveSticker', async (c, { mediaId, label }) => panelData(await c.saveSticker(mediaId, label)))
@@ -364,7 +365,7 @@ export function startChatWorker(
   handle('chat.uploadSticker', async (_, input, images) => panelData(await images.uploadSticker(input)))
   // Keep the single-image RPC working for panels still open during an update.
   handle('chat.uploadImage', async (client, input, images) => {
-    const id = await images.uploadAttachment(input)
+    const id = await images.uploadAttachment(input, 'image')
     return id ? panelData(await client.sendMessage(input.convId, {
       client_msg_id: input.uploadId, type: 'image', media_ids: [id],
     })) : null

@@ -17,7 +17,7 @@ const emoji = [
 export function createStickerPanel(
   conversation: () => string | undefined,
   insert: (text: string) => void,
-  send: (mediaId: string, signal: AbortSignal) => Promise<void>,
+  send: (mediaId: string, preview: string) => void,
 ) {
   const { plugin } = window.orca
   const trigger = get('#express')
@@ -78,12 +78,11 @@ export function createStickerPanel(
     }
     for (const sticker of items) {
       const cell = element('div', 'stickerCell')
-      const tile = action('', async () => {
+      const tile = action('', () => {
         if (managing) return
+        const preview = tile.querySelector('img')?.src ?? ''
         close()
-        const { signal } = session
-        try { await send(sticker.media_id, signal) }
-        catch (error) { if (!signal.aborted) toast('发送表情失败（' + chatFailure(error) + '）') }
+        send(sticker.media_id, preview)
       }, 'stickerTile')
       tile.title = sticker.label || '发送表情'
       tile.setAttribute('aria-label', sticker.label ? '发送表情 ' + sticker.label : '发送表情')

@@ -28,6 +28,7 @@ export type ImagePart = {
 // These are base64 character counts. Leave room for names and the RPC envelope.
 export const imageChunk = 60 * 1024
 export const imageDownloadChunk = 192 * 1024
+export const videoTypes = ['video/mp4', 'video/quicktime', 'video/webm']
 export const videoLimit = 200 * 1024 * 1024
 export const uploadLimit = 15 * 1024 * 1024
 export const stickerLimit = 5 * 1024 * 1024
@@ -44,7 +45,9 @@ export function checkSticker(mime: string, size: number) {
 
 export function imageFilename(value: string, mime: string) {
   const name = value.trim()
-  return name && Array.from(name).length <= 255 ? name : 'clipboard.' + mime.slice(6)
+  if (name && Array.from(name).length <= 255) return name
+  if (videoTypes.includes(mime)) return mime === 'video/quicktime' ? 'video.mov' : 'video.' + mime.slice(6)
+  return 'clipboard.' + mime.slice(6)
 }
 
 // The frame and worker both check the actual bytes. Never reflect arbitrary MIME strings into data URLs.
@@ -55,6 +58,14 @@ export function imageMime(bytes: Uint8Array) {
   if (/^GIF8[79]a/.test(header)) return 'image/gif'
   if (header.startsWith('RIFF') && header.slice(8) === 'WEBP') return 'image/webp'
   if (/^ftyp(heic|heix|mif1)/.test(header.slice(4))) return 'image/heic'
+}
+
+export function videoMime(bytes: Uint8Array) {
+  const header = String.fromCharCode(...bytes.subarray(0, 12))
+  if (header.startsWith('\x1a\x45\xdf\xa3')) return 'video/webm'
+  if (header.length < 12 || header.slice(4, 8) !== 'ftyp') return
+  if (header.slice(8) === 'qt  ') return 'video/quicktime'
+  if (/^(isom|iso[2-9]|mp4[12]|avc1|M4V |MSNV|dash|3gp[4-9])$/.test(header.slice(8))) return 'video/mp4'
 }
 
 type Events = Omit<UserEvents, 'error'> & { signedOut: null; reload: null }
@@ -84,6 +95,7 @@ declare module 'orca' {
     'chat.uploadImage': { input: ImagePart; output: Message | null }
     'chat.readClipboardImages': { input: { limit: number }; output: ClipboardImage[] }
     'chat.discardClipboardImages': { input: { ids: string[] }; output: null }
+    'chat.discardUpload': { input: { uploadId: string }; output: null }
     'chat.uploadAttachment': { input: ImageUpload; output: string | null }
     'chat.listStickers': { output: Sticker[] }
     'chat.saveSticker': { input: { mediaId: string; label?: string }; output: SaveStickerResponse }
