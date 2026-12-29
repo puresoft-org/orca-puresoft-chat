@@ -770,3 +770,32 @@ test('video chunks presign as video, PUT the original bytes and send one caption
     assert.deepEqual(calls.filter(c => c.path.endsWith('/messages')).map(c => c.body), [payload])
   } finally { await worker.deactivate() }
 })
+
+test('worker persists body and quote mention snapshots, renames departed users and redacts both on recall', async () => {
+  const first = await setup(saved)
+  const former = { user_id: 'left', username: 'member2', display_name: '🦐哥', type: 'human' } as const
+  const message = historyRow(1, { content: '@member2', mentions: [former] })
+  try {
+    await first.worker.request('chat.getBootstrap')
+    await first.worker.request('chat.cachedMessages', { convId: 'c' })
+    first.emit('message.new', { message })
+    first.emit('message.new', { message: historyRow(2, {
+      content: '@member2', mentions: [former], reply_to: { ...message, sender_name: '发言人' },
+    }) })
+    first.emit('user.updated', { user: { ...bob, id: 'left', username: 'member2', display_name: '新昵称' } })
+  } finally { await first.worker.deactivate() }
+  const { storage, secrets } = first.host.data()
+  const { worker, emit } = await setup(String(secrets.userSession), false, false, { storage })
+  try {
+    const cached = await worker.request('chat.getCachedBootstrap')
+    const expected = [{ ...former, display_name: '新昵称' }]
+    assert.deepEqual(cached?.conversations[0].last_message?.mentions, expected)
+    assert.deepEqual(cached?.page?.messages[0].mentions, expected)
+    assert.deepEqual(cached?.page?.messages[1].reply_to?.mentions, expected)
+    emit('message.recall', { conversation_id: 'c', message_id: 'm1', seq: 1 })
+    const page = await worker.request('chat.cachedMessages', { convId: 'c' })
+    assert.equal(page.messages[0].mentions, undefined)
+    assert.equal(page.messages[1].reply_to?.mentions, undefined)
+    assert.deepEqual(page.messages[1].mentions, expected)
+  } finally { await worker.deactivate() }
+})

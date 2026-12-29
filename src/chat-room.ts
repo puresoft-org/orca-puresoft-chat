@@ -1,5 +1,5 @@
-import type { ConversationSummary, Message, MessagePage, UserEvents } from './sdk/types.ts'
-import { action, confirmAction, copyText, element, get, icon, markdown } from './chat-view.ts'
+import type { ConversationSummary, Message, MessagePage, ReplyPreview, UserEvents } from './sdk/types.ts'
+import { action, confirmAction, copyText, element, get, icon, markdown, mentionButton } from './chat-view.ts'
 import { attachment, forgetImages, localPreview } from './chat-media.ts'
 import { attachmentName, bindMediaMode } from './chat-media-mode.ts'
 import { bindDisclosure, groupTurns, isNotice, receipt } from './chat-turns.ts'
@@ -8,7 +8,8 @@ import { shouldCollapseBotMessage } from './chat-collapse.ts'
 import { createComposer, disposeDraft } from './chat-composer.ts'
 import { createOutbox, type Outgoing } from './chat-outbox.ts'
 import { isVideo } from './chat-attachments.ts'
-import { renameSender } from './chat-profiles.ts'
+import { formatMentionsPlainText, mentionResolver, quoteText, type MentionContext } from './chat-mentions.ts'
+import { updateMessageProfile } from './chat-profiles.ts'
 
 const { plugin } = window.orca
 const history = get('#history')
@@ -25,9 +26,10 @@ export function time(date: string, includeClock = false) {
   return today ? clock : day + ' ' + clock
 }
 
-export function createRoom(receive: (message: Message) => void, changed: () => void) {
+export function createRoom(receive: (message: Message) => void, changed: () => void,
+  people: () => MentionContext | undefined = () => undefined) {
   const outbox = createOutbox(plugin, receive, localChanged, disposeDraft)
-  const composer = createComposer(outbox.enqueue)
+  const composer = createComposer(outbox.enqueue, context)
   const localRows = new Map<string, ReturnType<typeof localRow>>()
   const rows = new Map<number, { message: Message; node: HTMLElement; confirmed?: boolean; turn?: ReturnType<typeof createTurn> }>()
   const folded = new Set<string>()
@@ -45,6 +47,21 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
   let cursor = 0
   let pinned = true
   const recalled = new Set<string>()
+
+  function context(): MentionContext {
+    const data = people()
+    return { members: room?.members, friends: data?.friends, me: data?.me ?? { id: me } }
+  }
+
+  function quoteLabel(ref: Message | ReplyPreview) {
+    if (recalled.has(ref.id) || rows.get(ref.seq)?.message.status === 'recalled' || ref.status === 'recalled') return '消息已撤回'
+    const sender = 'sender_name' in ref ? ref.sender_name : ref.sender.display_name
+    return sender + ' · ' + quoteText(ref, context())
+  }
+
+  function renderText(target: HTMLElement, message: Message) {
+    renderMessageText(target, message, botCollapseEnabled, expanded, onBodyResize, mentionResolver(context(), message.mentions))
+  }
 
   function header() {
     if (!room) return
@@ -118,8 +135,17 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     const items = element('div', 'turnItems')
     items.id = 'messages-' + message.seq
     meta.setAttribute('aria-controls', items.id)
-    node.append(meta, items)
-    return { node, meta, indicator, hint, items, lastSeq: message.seq }
+    const member = !mine && room?.type === 'group'
+      ? mentionButton(message.sender.display_name, message.sender.username, message.sender.type === 'bot',
+        () => composer.mention(message.sender_id))
+      : undefined
+    if (member) {
+      member.hidden = !room?.members.some(m => m.user_id === message.sender_id)
+      const header = element('div', 'turnHeader')
+      header.append(member, meta)
+      node.append(header, items)
+    } else node.append(meta, items)
+    return { node, meta, member, indicator, hint, items, lastSeq: message.seq }
   }
 
   // Rows already in the right group never change relative order. Leave those
@@ -141,22 +167,21 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     const content = element('div', 'messageContent')
     const status = element('div', 'delivery')
     status.setAttribute('role', 'status')
-    if (draft.reply) {
-      const ref = draft.reply
-      const text = ref.type === 'sticker' ? '[表情]' : ref.content || '附件'
-      content.append(element('div', 'blockquote', ref.sender.display_name + ' · ' + text))
-    }
+    const quote = draft.reply && element('div', 'blockquote')
+    if (quote) content.append(quote)
     const gallery = element('div', 'gallery')
     if (sticker) gallery.append(localPreview(sticker))
     content.append(gallery)
-    if (draft.text) {
-      const body = element('div', 'body')
-      body.append(markdown(draft.text))
-      content.append(body)
+    const body = entry.content && element('div', 'body')
+    if (body) content.append(body)
+    function refresh() {
+      if (quote && draft.reply) quote.textContent = quoteLabel(draft.reply)
+      if (body) body.replaceChildren(markdown(entry.content, mentionResolver(context(), entry.mentions)))
     }
+    refresh()
     item.append(content)
     node.append(status, item)
-    return { node, status, gallery, preparing: false }
+    return { node, status, gallery, refresh, preparing: false }
   }
 
   function localChanged(entry: Outgoing, added = false) {
@@ -243,12 +268,26 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     pinned = history.scrollHeight - history.scrollTop - history.clientHeight < 40
   }
 
+  function refreshMentions() {
+    composer.refreshMentions()
+    for (const { node, message, turn } of rows.values()) {
+      if (turn?.member) turn.member.hidden = !room?.members.some(m => m.user_id === message.sender_id)
+      const quote = message.reply_to && node.querySelector('.blockquote')
+      if (quote && message.reply_to) quote.textContent = quoteLabel(message.reply_to)
+      if (message.content.includes('@') || message.summary?.includes('@')) {
+        const text = node.querySelector<HTMLElement>('.messageText')
+        if (text) renderText(text, message)
+      }
+    }
+    for (const row of localRows.values()) row.refresh()
+  }
+
   function setBotCollapse(enabled: boolean) {
     botCollapseEnabled = enabled
     expanded.clear()
     for (const { message, node } of rows.values()) {
       if (!shouldCollapseBotMessage(message, true)) continue
-      renderMessageText(node.querySelector('.messageText')!, message, enabled, expanded, onBodyResize)
+      renderText(node.querySelector('.messageText')!, message)
     }
   }
 
@@ -263,10 +302,7 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     const item = element('article', sticker ? 'stickerMessage' : '')
     const content = element('div', 'messageContent')
     if (message.reply_to) {
-      const ref = message.reply_to
-      const recalled = (rows.get(ref.seq)?.message.status ?? ref.status) === 'recalled'
-      const text = ref.type === 'sticker' ? '[表情]' : ref.content || '附件'
-      content.append(element('div', 'blockquote', ref.sender_name + ' · ' + (recalled ? '消息已撤回' : text)))
+      content.append(element('div', 'blockquote', quoteLabel(message.reply_to)))
     }
     const tools = element('div', 'messageTools')
     if (message.media?.length) {
@@ -279,13 +315,17 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     }
     if (!sticker && (message.content || message.type === 'text')) {
       const text = element('div', 'messageText')
-      renderMessageText(text, message, botCollapseEnabled, expanded, onBodyResize)
+      renderText(text, message)
       content.append(text)
     }
     // A streaming row keeps its controls while the message object is replaced.
     const current = () => rows.get(message.seq)!.message
     tools.append(action('回复', () => composer.reply(current()), ''))
-    tools.append(action('复制', () => copyText(current().content || message.media.map(attachmentName).join('\n')), ''))
+    tools.append(action('复制', () => {
+      const msg = current()
+      return copyText(formatMentionsPlainText(msg.content, mentionResolver(context(), msg.mentions)) ||
+        msg.media.map(attachmentName).join('\n'))
+    }, ''))
     const canRecall = mine || (room?.type === 'group' && room.members.some(u => u.user_id === me && u.role !== 'member'))
     if (canRecall) tools.append(action('撤回', () => confirmAction('撤回消息？', '所有成员都将无法再看到这条消息。', '撤回', async () => {
       receive(await plugin.request('chat.recallMessage', { convId: message.conversation_id, msgId: message.id }))
@@ -299,17 +339,19 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
   function upsert(message: Message, local = outbox.acknowledge(message)) {
     if (local) localRows.delete(local.id)
     // History and a live recall can arrive in either order.
-    if (recalled.has(message.id)) message = { ...message, status: 'recalled', content: '', summary: undefined, media: [] }
+    if (recalled.has(message.id)) message = { ...message, status: 'recalled', content: '', summary: undefined, mentions: undefined, media: [] }
     const old = rows.get(message.seq)
     if (old) {
       if (old.message.status === 'recalled' || Date.parse(old.message.updated_at) > Date.parse(message.updated_at)) return
       if (old.message.updated_at === message.updated_at && old.message.status === message.status &&
           old.message.content === message.content && old.message.summary === message.summary &&
-          old.message.reply_to?.status === message.reply_to?.status &&
-          old.message.reply_to?.content === message.reply_to?.content &&
+          JSON.stringify(old.message.mentions) === JSON.stringify(message.mentions) &&
+          JSON.stringify(old.message.reply_to) === JSON.stringify(message.reply_to) &&
           old.message.sender.display_name === message.sender.display_name) return
       if (old.message.status === 'streaming' && message.status !== 'recalled' && message.type === 'text') {
-        renderMessageText(old.node.querySelector('.messageText')!, message, botCollapseEnabled, expanded, onBodyResize)
+        renderText(old.node.querySelector('.messageText')!, message)
+        const quote = old.node.querySelector('.blockquote')
+        if (quote && message.reply_to) quote.textContent = quoteLabel(message.reply_to)
         old.message = message
         return
       }
@@ -321,6 +363,7 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     rows.set(message.seq, { message, node, confirmed: !!local })
     if (message.status === 'recalled') {
       composer.recall(message.id)
+      for (const row of localRows.values()) row.refresh()
       for (const row of rows.values()) {
         if (row.message.reply_to?.id !== message.id) continue
         const quote = row.node.querySelector('.blockquote')
@@ -455,27 +498,35 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
   return {
     get active() { return room },
     get cursor() { return cursor },
-    open, header, incoming, catchUp, receipts, setBotCollapse,
+    open, header, incoming, catchUp, receipts, setBotCollapse, refreshMentions,
     userUpdated({ user }: UserEvents['user.updated']) {
       // Keep disclosure state, loaded media and scroll position intact.
       for (const { message, node, turn } of rows.values()) {
-        if (!renameSender(message, user) || user.id === me) continue
+        if (!updateMessageProfile(message, user) || user.id === me) continue
         const name = message.sender.display_name || message.sender.username
         const sender = turn?.meta.querySelector('.sender')
         if (sender) sender.textContent = name
+        if (turn?.member?.firstElementChild) turn.member.firstElementChild.textContent = Array.from(name)[0]?.toUpperCase() || '·'
         if (message.status === 'recalled') node.textContent = name + '撤回了一条消息'
       }
+      refreshMentions()
     },
     refresh(next?: ConversationSummary) {
       if (!next) open()
-      else { room = next; header(); receipts() }
+      else {
+        const replaced = room !== next
+        room = next
+        header()
+        receipts()
+        if (replaced) refreshMentions()
+      }
     },
     recall(data: UserEvents['message.recall']) {
       composer.recall(data.message_id)
       if (data.conversation_id !== room?.id) return
       recalled.add(data.message_id)
       const old = rows.get(data.seq)?.message
-      if (old && old.id === data.message_id) incoming({ ...old, status: 'recalled', content: '', summary: undefined, media: [] })
+      if (old && old.id === data.message_id) incoming({ ...old, status: 'recalled', content: '', summary: undefined, mentions: undefined, media: [] })
     },
     typing(data: UserEvents['typing']) {
       if (room?.id !== data.conversation_id || data.user_id === me) return

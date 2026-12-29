@@ -2,10 +2,12 @@ import type { PluginBridgeApi } from 'orca/host'
 import type { Message, UserMessage } from './sdk/types.ts'
 import { imageMessage, type Attachment } from './chat-attachments.ts'
 import { messageId, sendImageMessage, uploadAttachment } from './chat-upload.ts'
+import { prepareComposerMessage, type ComposerMention } from './chat-mentions.ts'
 import { chatFailure } from './chat-errors.ts'
 
 export type Draft = {
   text: string
+  mentions: ComposerMention[]
   reply?: Message
   attachments: Attachment[]
   preparing?: Promise<void>
@@ -15,7 +17,7 @@ export type Draft = {
 }
 
 type StickerPreview = { mediaId: string; preview: string }
-export type Outgoing = {
+export type Outgoing = ReturnType<typeof prepareComposerMessage> & {
   id: string
   convId: string
   senderId: string
@@ -65,7 +67,7 @@ export function createOutbox(plugin: PluginBridgeApi, receive: (message: Message
         }
         const prepare = () => {
           signal.throwIfAborted()
-          return imageMessage(draft.attachments, draft.text, id, reference, (item, index) => {
+          return imageMessage(draft.attachments, entry.content, id, reference, (item, index) => {
             signal.throwIfAborted()
             if (draft.attachments.length > 1) {
               entry.progress = `上传中 ${index + 1}/${draft.attachments.length}`
@@ -83,7 +85,7 @@ export function createOutbox(plugin: PluginBridgeApi, receive: (message: Message
           changed(entry)
         } else payload = await prepare()
       } else {
-        payload = { ...base, type: 'text', content: draft.text }
+        payload = { ...base, type: 'text', content: entry.content }
       }
       const message = await sendImageMessage(plugin, convId, payload, signal)
       if (!matches(entry, message)) throw new Error()
@@ -106,8 +108,8 @@ export function createOutbox(plugin: PluginBridgeApi, receive: (message: Message
   }
 
   return {
-    enqueue(convId: string, senderId: string, draft: Draft, sticker?: StickerPreview) {
-      const entry = { id: messageId(), convId, senderId, draft, sticker, controller: new AbortController(), progress: '' }
+    enqueue(convId: string, senderId: string, draft: Draft, sticker?: StickerPreview, message = prepareComposerMessage(draft)) {
+      const entry = { ...message, id: messageId(), convId, senderId, draft, sticker, controller: new AbortController(), progress: '' }
       entries.set(entry.id, entry)
       start(entry, true)
     },

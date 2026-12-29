@@ -443,3 +443,16 @@ test('detach clears every listener, timer and focus marker at any stage', () => 
     assert.deepEqual(calls, phase === 'blur' ? ['blur'] : [])
   }
 })
+
+test('native resync preserves a backwards UTF-16 selection across emoji and spaced mention labels', () => {
+  const { composer, calls, tick, returnFromHost, detach } = setup()
+  composer.value = '请@🦐哥 @大力 4 号 '
+  composer.selectionStart = 1
+  composer.selectionEnd = composer.value.length - 1
+  composer.selectionDirection = 'backward'
+  returnFromHost()
+  tick(250)
+  assert.deepEqual(calls, ['blur', ['focus', { preventScroll: true }], [1, '请@🦐哥 @大力 4 号'.length, 'backward']])
+  assert.equal(composer.value, '请@🦐哥 @大力 4 号 ')
+  detach()
+})

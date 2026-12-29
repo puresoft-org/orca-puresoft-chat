@@ -375,3 +375,36 @@ test('adjacent messages in a turn keep their own tables and code fences', () => 
   assert.equal(elements(second)[0].className, 'md-table-wrap')
   assert.equal(second.queryAll(el => el.tag === 'code')[0].textContent, 'image.png')
 })
+
+test('mention spans preserve canonical titles, underscores, nested emphasis and literal nickname punctuation', () => {
+  const root = renderMarkdown([
+    '请**@DaLi_4**看下，@member2 @foo @dali_42 foo@dali_4 @@member2',
+    '> ~~@dali_4~~',
+    '| 账号 |', '| --- |', '| @member2 |',
+  ].join('\n'), {
+    doc: createFakeDocument(),
+    resolveMention: username => username === 'dali_4' ? { username, label: '大力 4 号', self: false }
+      : username === 'member2' ? { username, label: '🦐哥*<img>*', self: true } : undefined,
+  }) as unknown as FakeElement
+  const spans = root.queryAll(el => el.tag === 'span')
+  assert.deepEqual(spans.map(el => [el.className, el.title, el.textContent]), [
+    ['mention', '@dali_4', '@大力 4 号'], ['mention mention-self', '@member2', '@🦐哥*<img>*'],
+    ['mention', '@dali_4', '@大力 4 号'], ['mention mention-self', '@member2', '@🦐哥*<img>*'],
+  ])
+  assert.ok(root.textContent.includes('@foo @dali_42 foo@dali_4 @@member2'))
+  assert.equal(root.queryAll(el => ['em', 'img'].includes(el.tag)).length, 0)
+  assert.equal(root.queryAll(el => el.tag === 'strong')[0].textContent, '@大力 4 号')
+})
+
+test('Markdown rendering excludes inline, multiline and fenced code, http(s) link labels and URL paths', () => {
+  const root = renderMarkdown([
+    '`@dali_4` ``code', '@member2`` https://x/@dali_4',
+    '[@member2](https://x/@member2) [@member2](http://x/@dali_4)',
+    '~~~js', '@dali_4', '~~~', '```', '@member2', '```',
+    '\\`@xiao_bot\\`',
+  ].join('\n'), {
+    doc: createFakeDocument(), resolveMention: username => ({ username, label: '小助手', self: false }),
+  }) as unknown as FakeElement
+  assert.deepEqual(root.queryAll(el => el.tag === 'span').map(el => el.title), ['@xiao_bot'])
+  assert.equal(root.queryAll(el => el.tag === 'button')[0].textContent, '@member2')
+})

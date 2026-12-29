@@ -105,7 +105,7 @@ button:has(> .icon:only-child) { width: 28px; border-radius: var(--small-radius)
 .soft, .quiet { padding: 0 10px; font-size: 12px }
 .soft { color: var(--on-secondary); background: var(--secondary); font-weight: 600 }
 .grow { min-width: 0; flex: 1; overflow: hidden }
-strong, small, .sender, #quote span, .candidate span {
+strong, small, .sender, #quote span, .candidate .grow {
   display: block;
   white-space: nowrap;
   overflow: hidden;
@@ -254,6 +254,11 @@ h3, .hint { color: var(--muted); font-size: 12px; margin: 10px }
 #flow:empty::before { content: '还没有消息'; text-align: center; color: var(--muted); font-size: 12px }
 .turn, .turnItems, .messageContent { display: flex; flex-direction: column; min-width: 0 }
 .turn.mine { width: 100%; max-width: 88%; align-self: flex-end; align-items: flex-end; text-align: right }
+.turnHeader { display: flex; align-items: center; gap: 5px }
+.turnHeader .meta { min-width: 0; flex: 1 }
+.mentionMember { flex: none; min-height: 0; border-radius: 50% }
+.mentionMember .avatar { width: 19px; height: 19px; font-size: 11px }
+.mentionMember:hover .avatar { background: var(--primary); color: var(--on-primary) }
 .meta {
   width: 100%; min-height: 18px; justify-content: flex-start; gap: 5px; line-height: 1.4; font-size: 11px;
   color: color-mix(in srgb, var(--muted) 84%, var(--canvas)); font-variant-numeric: tabular-nums;
@@ -326,6 +331,13 @@ article:is(:hover, :focus-within) .messageTools,
 }
 .body > :first-child { margin-top: 0 }
 .body > :last-child { margin-bottom: 0 }
+.mention { color: var(--link); font-weight: 600 }
+.mention-self {
+  color: color-mix(in srgb, var(--primary) 42%, var(--ink));
+  background: color-mix(in srgb, var(--primary) 22%, var(--surface));
+  padding: 1px 5px; border-radius: 1em; box-decoration-break: clone;
+}
+.mentionAlert { color: var(--link); font-weight: 600 }
 .body.streaming::after { content: ''; display: inline-block; background: var(--primary); width: 5px; height: 12px; border-radius: var(--small-radius); vertical-align: -1px; margin-left: 2px }
 .body.streaming > :is(p, div):last-child { display: inline }
 .body p { margin: 0 0 6px; white-space: pre-wrap }
@@ -520,6 +532,7 @@ textarea { font-size: 13px; width: 100%; max-height: min(160px, 32vh); min-heigh
 #stickerGrid .stickerDelete:hover { color: var(--on-danger); background: var(--danger) }
 .stickerDelete .icon { width: 12px; height: 12px }
 .candidate { display: flex; width: 100%; padding: 4px 8px; text-align: left; color: inherit; border-radius: 8px }
+.candidate small { max-width: 47%; flex-shrink: 0 }
 .candidate[aria-selected=true] { background: var(--out); color: var(--ink) }
 #latest { right: 0; font-size: 12px; padding: 6px 12px }
 #drop { position: absolute; inset: 8px; background: var(--out); border: 2px dashed var(--primary); border-radius: var(--large-radius); display: grid; place-items: center; color: var(--ink); pointer-events: none; z-index: 3 }

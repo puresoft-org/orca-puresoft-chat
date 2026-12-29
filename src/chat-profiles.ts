@@ -22,7 +22,11 @@ export function backfillMember(people: People, room: ConversationSummary, messag
   return sender && renameMember(people, room, sender.id ?? sender_id, sender.display_name, true)
 }
 
-export function renameSender(message: Message, user: UserProfileUpdate) {
+export function updateMessageProfile(message: Message, user: UserProfileUpdate) {
+  for (const mention of [...(message.mentions ?? []), ...(message.reply_to?.mentions ?? [])]) {
+    if (mention.user_id === user.id) mention.display_name = user.display_name
+  }
+  if (message.reply_to?.sender_id === user.id) message.reply_to.sender_name = user.display_name
   if ((message.sender.id ?? message.sender_id) !== user.id) return false
   message.sender.display_name = user.display_name
   return true
@@ -34,7 +38,7 @@ export function updateUser(people: People, rooms: ConversationSummary[], user: U
   if (friend) friend.display_name = user.display_name
   for (const room of rooms) {
     renameMember(people, room, user.id, user.display_name)
-    if (room.last_message) renameSender(room.last_message, user)
+    if (room.last_message) updateMessageProfile(room.last_message, user)
   }
 }
 

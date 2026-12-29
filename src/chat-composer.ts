@@ -4,7 +4,11 @@ import { isVideo, isVideoFile, prepareAttachments, videoAttachment } from './cha
 import { attachmentLimit } from './chat-protocol.ts'
 import type { createOutbox, Draft } from './chat-outbox.ts'
 import { createStickerPanel } from './chat-stickers.ts'
-import { action, element, get, toast } from './chat-view.ts'
+import {
+  insertMention, needsMentionSpace, prepareComposerMessage, quoteText, reconcileComposerInput,
+  replaceComposerRange, resolveMentionName, type MentionContext,
+} from './chat-mentions.ts'
+import { action, avatar, element, get, toast } from './chat-view.ts'
 
 const { plugin } = window.orca
 const input = get<HTMLTextAreaElement>('#input')
@@ -12,7 +16,7 @@ const send = get<HTMLButtonElement>('#send')
 const mentions = get('#mentions')
 const quote = get('#quote')
 
-const emptyDraft = (): Draft => ({ text: '', attachments: [] })
+const emptyDraft = (): Draft => ({ text: '', mentions: [], attachments: [] })
 
 export function disposeDraft(draft: Draft) {
   draft.disposed = true
@@ -20,7 +24,7 @@ export function disposeDraft(draft: Draft) {
   if (draft.reading) discardAttachments(draft.reading)
 }
 
-export function createComposer(enqueue: ReturnType<typeof createOutbox>['enqueue']) {
+export function createComposer(enqueue: ReturnType<typeof createOutbox>['enqueue'], context: () => MentionContext) {
   let room: ConversationSummary | undefined
   let me = ''
   const drafts = new Map<string, Draft>()
@@ -121,43 +125,61 @@ export function createComposer(enqueue: ReturnType<typeof createOutbox>['enqueue
   // Toggling the list can rewrap a draft without an input event.
   new ResizeObserver(resize).observe(get('#room'))
 
-  function edit() {
-    draft.text = input.value
-    typing(!!input.value)
-    resize()
-  }
-
-  function insert(text: string, from = input.selectionStart) {
-    if (input.value.length - (input.selectionEnd - from) + text.length > input.maxLength) {
+  function applyEdit(next: ReturnType<typeof replaceComposerRange>) {
+    if (next.text.length > input.maxLength) {
       toast('消息过长')
       return
     }
-    input.setRangeText(text, from, input.selectionEnd, 'end')
+    if (input.value !== next.text) {
+      input.value = next.text
+      input.setSelectionRange(next.caret, next.caret)
+    }
+    draft.text = next.text
+    draft.mentions = next.mentions
+    typing(!!draft.text)
+    resize()
+  }
+
+  function edit() {
+    applyEdit(reconcileComposerInput(draft, input.value, input.selectionStart))
+  }
+
+  function insert(text: string) {
+    if (composing) return
+    applyEdit(replaceComposerRange(draft, input.selectionStart, input.selectionEnd, text.replace(/\r\n?/g, '\n')))
     input.focus()
-    edit()
     hide()
   }
 
-  function choose(member: ConversationMember) {
-    insert('@' + member.username + ' ', start)
+  function choose(member: ConversationMember, from = input.selectionStart) {
+    if (composing) return
+    const label = resolveMentionName(member, context())
+    applyEdit(insertMention(draft, from, input.selectionEnd, member, label))
+    input.focus()
+    hide()
   }
 
   function suggest() {
     hide()
-    if (room?.type !== 'group' || input.selectionStart !== input.selectionEnd) return
-    const found = /@([^@\s]{0,64})$/.exec(input.value.slice(0, input.selectionStart))
-    if (!found) return
+    if (composing || room?.type !== 'group' || input.selectionStart !== input.selectionEnd) return
+    const found = /@([^@\s]*)$/.exec(input.value.slice(0, input.selectionStart))
+    if (!found || needsMentionSpace(input.value, found.index) ||
+        draft.mentions.some(m => m.start <= found.index && found.index < m.end)) return
     start = found.index
     const term = found[1].toLowerCase()
+    const people = context()
     matches = room.members.filter(member => member.user_id !== me &&
-      (member.username.toLowerCase().includes(term) || member.display_name.toLowerCase().includes(term)))
+      [member.username, member.display_name, resolveMentionName(member, people)].some(s => s.toLowerCase().includes(term)))
       .sort((a, b) => Number(b.type === 'bot') - Number(a.type === 'bot'))
     if (!matches.length) return
     selected = 0
     for (const member of matches) {
-      const row = action('', () => choose(member), 'candidate')
-      row.append(element('span', 'grow', member.display_name), element('small', '', '@' + member.username))
+      const label = resolveMentionName(member, people)
+      const row = action('', () => choose(member, start), 'candidate')
+      row.append(avatar(label, member.type === 'bot'), element('span', 'grow', label))
       if (member.type === 'bot') row.append(element('b', 'tag', 'Bot'))
+      row.append(element('small', '', '@' + member.username))
+      row.title = label + ' @' + member.username
       row.onmousedown = event => event.preventDefault()
       row.setAttribute('role', 'option')
       mentions.append(row)
@@ -171,11 +193,16 @@ export function createComposer(enqueue: ReturnType<typeof createOutbox>['enqueue
     mentions.children[selected]?.scrollIntoView({ block: 'nearest' })
   }
 
-  function reply(message?: Message) {
-    draft.reply = message
+  function displayReply() {
+    const message = draft.reply
     quote.hidden = !message
     get('#quote span').textContent = message
-      ? message.sender.display_name + ' · ' + (message.type === 'sticker' ? '[表情]' : message.content || '附件') : ''
+      ? message.sender.display_name + ' · ' + quoteText(message, context()) : ''
+  }
+
+  function reply(message?: Message) {
+    draft.reply = message
+    displayReply()
     if (message) input.focus()
   }
 
@@ -190,12 +217,14 @@ export function createComposer(enqueue: ReturnType<typeof createOutbox>['enqueue
 
   function submit() {
     if (!room || composing || (!input.value.trim() && !draft.attachments.length && !draft.preparing)) return
-    if ((draft.attachments.length || draft.preparing) && Array.from(input.value).length > 4000) {
+    if (draft.text !== input.value) edit()
+    const message = prepareComposerMessage(draft, room.members)
+    if (message.content.length > input.maxLength) { toast('消息过长'); return }
+    if ((draft.attachments.length || draft.preparing) && Array.from(message.content).length > 4000) {
       toast('附件配文不能超过 4000 个字')
       return
     }
     const pending = draft
-    pending.text = input.value
     typing(false)
     hide()
     draft = emptyDraft()
@@ -204,7 +233,7 @@ export function createComposer(enqueue: ReturnType<typeof createOutbox>['enqueue
     reply()
     displayAttachments()
     input.focus()
-    enqueue(room.id, me, pending)
+    enqueue(room.id, me, pending, undefined, message)
   }
 
   get('#quote button').onclick = () => reply()
@@ -217,14 +246,32 @@ export function createComposer(enqueue: ReturnType<typeof createOutbox>['enqueue
       else toast('当前没有活跃工作区')
     } catch { toast('读取工作区失败') }
   }
-  get('#mention').onclick = () => { insert('@'); suggest() }
-  input.oninput = event => { edit(); if (!composing && !(event as InputEvent).isComposing) suggest() }
+  get('#mention').onclick = () => {
+    insert(needsMentionSpace(input.value, input.selectionStart) ? ' @' : '@')
+    suggest()
+  }
+  input.oninput = event => {
+    // Only commit the complete composition. Rewriting an intermediate IME
+    // deletion would cancel the native composition and detach its selection.
+    if (composing || (event as InputEvent).isComposing) { resize(); return }
+    edit()
+    suggest()
+  }
   input.addEventListener('compositionstart', () => { composing = true; hide() })
-  input.addEventListener('compositionend', () => { composing = false; suggest() })
+  input.addEventListener('compositionend', () => { composing = false; edit(); suggest() })
   input.onclick = suggest
   input.onblur = hide
   input.onkeydown = e => {
     if (composing || e.isComposing || e.keyCode === 229) return
+    if (input.selectionStart === input.selectionEnd && (e.key === 'Backspace' || e.key === 'Delete')) {
+      const span = draft.mentions.find(m => (e.key === 'Backspace' ? m.end : m.start) === input.selectionStart)
+      if (span) {
+        e.preventDefault()
+        applyEdit(replaceComposerRange(draft, span.start, span.end, ''))
+        hide()
+        return
+      }
+    }
     if (matches.length) {
       if (e.key === 'Escape') { e.preventDefault(); hide(); return }
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
@@ -235,7 +282,7 @@ export function createComposer(enqueue: ReturnType<typeof createOutbox>['enqueue
       }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
         e.preventDefault()
-        choose(matches[selected])
+        choose(matches[selected], start)
         return
       }
       if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) hide()
@@ -263,6 +310,14 @@ export function createComposer(enqueue: ReturnType<typeof createOutbox>['enqueue
 
   return {
     open, saveSticker: stickers.saveSticker, reply,
+    mention(userId: string) {
+      const member = room?.members.find(m => m.user_id === userId)
+      if (room?.type === 'group' && member && userId !== me) choose(member)
+    },
+    refreshMentions() {
+      displayReply()
+      if (matches.length) suggest()
+    },
     refresh(next: ConversationSummary) { if (room?.id === next.id) room = next },
     recall(id: string) {
       for (const saved of drafts.values()) if (saved.reply?.id === id) saved.reply = undefined

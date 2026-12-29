@@ -1,5 +1,9 @@
+import { ESCAPABLE, findCodeSpanEnd, isFenceClose, isFenceOpen, parseLinkAt } from './chat-markdown-syntax.ts'
+import { scanMentions, type MentionResolver } from './chat-mentions.ts'
+
 export interface MarkdownOptions {
   doc?: Document
+  resolveMention?: MentionResolver
   createLink?: (url: string) => HTMLButtonElement
 }
 
@@ -7,8 +11,6 @@ type CellAlign = 'left' | 'center' | 'right'
 
 const MAX_BLOCKQUOTE_DEPTH = 5
 const MAX_INLINE_DEPTH = 6
-const ESCAPABLE = new Set('\\`*_{}[]()#+-.!|~')
-
 export function parseSafeHttpsUrl(raw: string): string | null {
   try {
     const url = new URL(raw)
@@ -29,58 +31,6 @@ function makeElement<K extends keyof HTMLElementTagNameMap>(
   if (cls) node.className = cls
   if (text) node.textContent = text
   return node
-}
-
-function findCodeSpanEnd(text: string, start: number, ticks: number): number {
-  let i = start
-  while (i < text.length) {
-    if (text[i] === '`') {
-      let run = 0
-      while (i + run < text.length && text[i + run] === '`') run++
-      if (run === ticks) return i
-      i += run
-      continue
-    }
-    i++
-  }
-  return -1
-}
-
-function parseLinkAt(text: string, start: number): { label: string; url: string; end: number } | null {
-  let i = start + 1
-  let bracketDepth = 1
-  while (i < text.length && bracketDepth > 0) {
-    const ch = text[i]
-    if (ch === '\\' && i + 1 < text.length) { i += 2; continue }
-    if (ch === '`') {
-      let run = 0
-      while (i + run < text.length && text[i + run] === '`') run++
-      const close = findCodeSpanEnd(text, i + run, run)
-      if (close !== -1) { i = close + run; continue }
-      i += run
-      continue
-    }
-    if (ch === '[') bracketDepth++
-    else if (ch === ']') bracketDepth--
-    if (bracketDepth > 0) i++
-  }
-  if (bracketDepth !== 0 || text[i] !== ']' || text[i + 1] !== '(') return null
-  const label = text.slice(start + 1, i)
-  if (!label || label.length > 256 || label.includes('\n')) return null
-
-  let j = i + 2
-  let parenDepth = 1
-  while (j < text.length && parenDepth > 0) {
-    const ch = text[j]
-    if (/\s/.test(ch)) return null
-    if (ch === '(') parenDepth++
-    else if (ch === ')') parenDepth--
-    if (parenDepth > 0) j++
-  }
-  if (parenDepth !== 0 || text[j] !== ')') return null
-  const rawUrl = text.slice(i + 2, j)
-  if (!rawUrl) return null
-  return { label, url: rawUrl, end: j + 1 }
 }
 
 function findDelimitedEnd(text: string, start: number, marker: string): number {
@@ -122,6 +72,8 @@ function renderInline(
   options: MarkdownOptions,
   depth = 0,
   insideLink = false,
+  tokens = !insideLink && options.resolveMention && text.includes('@') ? scanMentions(text) : undefined,
+  offset = 0,
 ) {
   let plain = ''
   const flush = () => {
@@ -182,6 +134,21 @@ function renderInline(
       }
     }
 
+    if (ch === '@' && tokens && options.resolveMention) {
+      const username = tokens.get(offset + i)
+      if (username) {
+        const match = options.resolveMention(username)
+        if (match) {
+          flush()
+          const span = makeElement(doc, 'span', match.self ? 'mention mention-self' : 'mention', '@' + match.label)
+          span.title = '@' + match.username
+          target.append(span)
+        } else plain += text.slice(i, i + 1 + username.length)
+        i += 1 + username.length
+        continue
+      }
+    }
+
     if ((ch === '*' || ch === '~') && depth < MAX_INLINE_DEPTH) {
       let matched = false
       const candidates = ch === '*' ? ['***', '**', '*'] : ['~~']
@@ -196,13 +163,13 @@ function renderInline(
           if (marker === '***') {
             const strong = makeElement(doc, 'strong')
             const em = makeElement(doc, 'em')
-            renderInline(doc, em, inner, options, depth + 1, insideLink)
+            renderInline(doc, em, inner, options, depth + 1, insideLink, tokens, offset + i + marker.length)
             strong.append(em)
             target.append(strong)
           } else {
             const tag = marker === '**' ? 'strong' : marker === '*' ? 'em' : 's'
             const el = makeElement(doc, tag)
-            renderInline(doc, el, inner, options, depth + 1, insideLink)
+            renderInline(doc, el, inner, options, depth + 1, insideLink, tokens, offset + i + marker.length)
             target.append(el)
           }
           i = close + marker.length
@@ -299,30 +266,11 @@ function matchTableStart(lines: string[], index: number): TableHeader | null {
   return { headers, alignments }
 }
 
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/
 const HEADING = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/
 const HORIZONTAL_RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/
 const BLOCKQUOTE_LINE = /^ {0,3}> ?(.*)$/
 const UNORDERED_ITEM = /^( *)([-*+])[ \t]+(.*)$/
 const ORDERED_ITEM = /^( *)(\d{1,9})([.)])[ \t]+(.*)$/
-
-function isFenceOpen(line: string): { char: string; len: number; info: string } | null {
-  const match = FENCE_OPEN.exec(line)
-  if (!match) return null
-  const marker = match[1]
-  const info = match[2].trim()
-  if (marker[0] === '`' && info.includes('`')) return null
-  return { char: marker[0], len: marker.length, info }
-}
-
-function isFenceClose(line: string, char: string, len: number): boolean {
-  const trimmed = line.replace(/^ {0,3}/, '').trimEnd()
-  if (trimmed.length < len) return false
-  for (let i = 0; i < trimmed.length; i++) {
-    if (trimmed[i] !== char) return false
-  }
-  return true
-}
 
 function matchListItem(line: string, maxIndent = 3): {
   ordered: boolean
@@ -359,9 +307,13 @@ function appendInlineLines(
   lines: string[],
   options: MarkdownOptions,
 ) {
+  // Backticks can pair across soft line breaks within the same paragraph.
+  const tokens = options.resolveMention && lines.length > 1 ? scanMentions(lines.join('\n')) : undefined
+  let offset = 0
   for (let i = 0; i < lines.length; i++) {
     if (i > 0) target.append(makeElement(doc, 'br'))
-    renderInline(doc, target, lines[i], options)
+    renderInline(doc, target, lines[i], options, 0, false, tokens, offset)
+    offset += lines[i].length + 1
   }
 }
 

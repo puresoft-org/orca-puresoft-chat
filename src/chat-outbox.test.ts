@@ -2,15 +2,16 @@ import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'orca/testing'
 import type { PluginBridgeApi } from 'orca/host'
+import { insertMention } from './chat-mentions.ts'
 import { createOutbox, type Draft, type Outgoing } from './chat-outbox.ts'
 import type { Message, UserMessage } from './sdk/types.ts'
 
 type Post = { convId: string; payload: UserMessage; resolve: (m: Message) => void; reject: (e: Error) => void }
-const text = (value: string): Draft => ({ text: value, attachments: [] })
+const text = (value: string): Draft => ({ text: value, mentions: [], attachments: [] })
 const image = (id: string) => ({ clipboardId: id, preview: 'thumb-' + id })
 function confirmed(entry: Outgoing, seq = 1) {
   return { id: 'server-' + seq, seq, conversation_id: entry.convId, client_msg_id: entry.id,
-    sender_id: entry.senderId, content: entry.draft.text } as Message
+    sender_id: entry.senderId, content: entry.content } as Message
 }
 
 function setup(upload = async (id: string) => 'media-' + id) {
@@ -167,5 +168,25 @@ test('a late socket confirmation during retry settles an inactive room while ano
   finish('next')
   await setImmediate()
   assert.equal(posts[2].convId, 'b')
+  outbox.clear()
+})
+
+test('an attachment retry reuses wire text and keeps optimistic mention metadata out of the request', async () => {
+  const { outbox, posts } = setup()
+  const bot = { user_id: 'bot', username: 'dali_4', display_name: '大力 4 号', type: 'bot' } as const
+  const draft = { ...insertMention(text('配文'), 0, 0, bot, bot.display_name), attachments: [image('1')] }
+  outbox.enqueue('a', 'me', draft)
+  const [entry] = outbox.forRoom('a')
+  assert.equal(entry.draft.text, '@大力 4 号 配文')
+  assert.deepEqual(entry.mentions, [bot])
+  assert.equal(entry.content, '@dali_4 配文')
+  await setImmediate()
+  assert.equal(posts[0].payload.content, entry.content)
+  assert.ok(!('mentions' in posts[0].payload))
+  posts[0].reject(new Error('timeout'))
+  await setImmediate()
+  outbox.retry(entry)
+  await setImmediate()
+  assert.deepEqual(posts[1].payload, posts[0].payload)
   outbox.clear()
 })

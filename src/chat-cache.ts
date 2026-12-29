@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { StorageApi } from 'orca'
-import { backfillMember, renameSender, updateFriend, updateUser } from './chat-profiles.ts'
+import { backfillMember, updateMessageProfile, updateFriend, updateUser } from './chat-profiles.ts'
 import type { Contact } from './chat-protocol.ts'
 import type { ConversationSummary, Friend, Message, MessagePage, User, UserProfileUpdate } from './sdk/types.ts'
 import type { PuresoftUserClient } from './sdk/user.ts'
@@ -20,22 +20,28 @@ const fields = [
   'version', 'me', 'rooms', 'messages', 'selected', 'id', 'username', 'display_name', 'type',
   'user_id', 'title', 'members', 'role', 'online', 'last_message', 'last_read_seq', 'last_seq',
   'unread_count', 'conversation_id', 'seq', 'sender_id', 'sender', 'created_at', 'updated_at',
-  'status', 'content', 'summary', 'reply_to', 'sender_name', 'media', 'kind', 'filename', 'mime_type',
+  'status', 'content', 'summary', 'mentions', 'reply_to', 'sender_name', 'media', 'kind', 'filename', 'mime_type',
   'size_bytes', 'width', 'height', 'duration_ms',
 ]
+
+function validMentions(items: Message['mentions']) {
+  return items === undefined || (Array.isArray(items) && items.every(m =>
+    typeof m?.user_id === 'string' && typeof m.username === 'string' && typeof m.display_name === 'string'))
+}
 
 function valid(m: Message) {
   return typeof m.id === 'string' && Number.isSafeInteger(m.seq) && typeof m.content === 'string' &&
     (m.summary === undefined || typeof m.summary === 'string') &&
     typeof m.sender.display_name === 'string' && typeof m.updated_at === 'string' &&
+    validMentions(m.mentions) && validMentions(m.reply_to?.mentions) &&
     (!m.reply_to || typeof m.reply_to.content === 'string') &&
     Array.isArray(m.media) && m.media.every(item => typeof item.id === 'string')
 }
 
 function redact(m: Message, id: string): Message {
-  if (m.id === id) return { ...m, status: 'recalled', content: '', summary: undefined, media: [], reply_to: null }
+  if (m.id === id) return { ...m, status: 'recalled', content: '', mentions: undefined, summary: undefined, media: [], reply_to: null }
   return m.reply_to?.id === id
-    ? { ...m, reply_to: { ...m.reply_to, status: 'recalled', content: '' } } : m
+    ? { ...m, reply_to: { ...m.reply_to, status: 'recalled', content: '', mentions: undefined } } : m
 }
 
 function merge(current: Message[], incoming: Message[]) {
@@ -150,7 +156,7 @@ export class ChatCache {
   userUpdated(user: UserProfileUpdate) {
     updateUser(this, this.rooms, user)
     for (const rows of this.messages.values()) {
-      for (const message of rows) renameSender(message, user)
+      for (const message of rows) updateMessageProfile(message, user)
     }
     this.schedule()
   }

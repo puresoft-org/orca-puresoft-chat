@@ -86,6 +86,17 @@ export interface SendMessage {
   status?: 'normal' | 'streaming'
 }
 
+export interface MessageMention {
+  user_id: string
+  username: string
+  display_name: string
+  type: 'human' | 'bot'
+}
+
+export interface ReplyPreview extends Pick<Message, 'id' | 'seq' | 'sender_id' | 'type' | 'content' | 'status' | 'mentions'> {
+  sender_name: string
+}
+
 export interface Message {
   id: string
   conversation_id: string
@@ -98,9 +109,8 @@ export interface Message {
   summary?: string
   media: MediaObject[]
   reply_to_id: string | null
-  reply_to: (Pick<Message, 'id' | 'seq' | 'sender_id' | 'type' | 'content' | 'status'> & {
-    sender_name: string
-  }) | null
+  reply_to: ReplyPreview | null
+  mentions?: MessageMention[]
   status: 'normal' | 'streaming' | 'recalled'
   created_at: string
   updated_at: string

@@ -2,6 +2,7 @@ import type { Bootstrap, ChatEvent, Contact, SignedIn } from './chat-protocol.ts
 import type { ConversationSummary, Message, User } from './sdk/types.ts'
 import { attachComposerImeResync } from './chat-ime-resync.ts'
 import { bindBotCollapse } from './chat-preference.ts'
+import { formatMentionsPlainText, hasUnreadMention, mentionResolver } from './chat-mentions.ts'
 import { createRoom, time } from './chat-room.ts'
 import { backfillMember, updateFriend, updateUser } from './chat-profiles.ts'
 import { createSidebar, displayConnection } from './chat-sidebar.ts'
@@ -13,7 +14,7 @@ const list = get('#list')
 const key = get<HTMLInputElement>('#key')
 const query = get<HTMLInputElement>('#query')
 const loginButton = get<HTMLButtonElement>('#loginButton')
-const room = createRoom(receive, renderList)
+const room = createRoom(receive, renderList, () => session)
 void bindBotCollapse(get('#botCollapse'), window.orca.storage, room.setBotCollapse)
 const sidebar = createSidebar(get('main'), window.orca.storage)
 const previews = new Map<string, HTMLElement>()
@@ -181,12 +182,20 @@ async function direct(peerId: string) {
   open(conv)
 }
 
-function preview(message: Message | null) {
+function displayPreview(target: HTMLElement, conv: ConversationSummary) {
+  if (!session) return
+  target.textContent = preview(conv.last_message, conv)
+  if (hasUnreadMention(conv, session.me)) target.prepend(element('span', 'mentionAlert', '[有人@我] '))
+}
+
+function preview(message: Message | null, conv: ConversationSummary) {
   if (!message) return '还没有消息'
   if (message.status === 'recalled') return '消息已撤回'
   if (message.type === 'sticker') return '[表情]'
+  const resolve = mentionResolver({ members: conv.members, me: session?.me, friends: session?.friends }, message.mentions)
+  const content = formatMentionsPlainText(message.content, resolve)
   return ({ image: '[图片] ', video: '[视频] ', text: '', system: '' }[message.type] +
-    (message.content || (message.status === 'streaming' ? '正在输入…' : ''))).slice(0, 100)
+    (content || (message.status === 'streaming' ? '正在输入…' : ''))).slice(0, 100)
     .replace(/```[^\n]*/g, '').replace(/\*\*|`/g, '').replace(/\s+/g, ' ')
 }
 
@@ -202,6 +211,7 @@ function receive(message: Message, isNew = false) {
   }
   const fresh = message.seq > conv.last_seq
   const renamed = isNew && backfillMember(session, conv, message)
+  if (renamed && room.active === conv) room.refreshMentions()
   if (renamed && !fresh) {
     if (room.active === conv) room.header()
     renderList()
@@ -215,7 +225,7 @@ function receive(message: Message, isNew = false) {
       saveConversation(conv)
     } else {
       const text = previews.get(conv.id)
-      if (text) text.textContent = preview(message)
+      if (text) displayPreview(text, conv)
     }
   }
   room.incoming(message)
@@ -231,7 +241,8 @@ function conversationRow(conv: ConversationSummary) {
   if (peer?.type === 'bot') title.append(element('b', 'tag', 'Bot'))
   if (conv.type === 'group') title.append(element('b', 'tag group', '群'))
   title.append(element('time', '', time(conv.updated_at)))
-  const text = element('small', 'grow', preview(conv.last_message))
+  const text = element('small', 'grow')
+  displayPreview(text, conv)
   previews.set(conv.id, text)
   const bottom = element('div', 'line')
   bottom.append(text)
@@ -263,6 +274,7 @@ async function refreshContacts() {
     const next = await plugin.request('chat.listContacts')
     if (session && epoch === current && contactId === id) {
       Object.assign(session, next)
+      room.refreshMentions()
       renderList()
     }
   } catch { if (session) toast('通讯录同步失败') }
@@ -434,6 +446,7 @@ function pushed(frame: ChatEvent) {
     }
     case 'friend.updated':
       updateFriend(session, session.conversations, frame.data.friend)
+      room.refreshMentions()
       room.header()
       renderList()
       return
@@ -444,7 +457,7 @@ function pushed(frame: ChatEvent) {
     case 'message.recall': {
       const { conversation_id, message_id } = frame.data
       const last = session.conversations.find(c => c.id === conversation_id)?.last_message
-      if (last?.id === message_id) receive({ ...last, status: 'recalled', content: '', summary: undefined, media: [] })
+      if (last?.id === message_id) receive({ ...last, status: 'recalled', content: '', summary: undefined, mentions: undefined, media: [] })
       room.recall(frame.data)
       return
     }
