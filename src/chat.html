@@ -127,10 +127,16 @@
   <dialog id="preview" aria-label="图片预览">
     <div class="lightbox-frame"><img alt="图片预览" draggable="false"></div>
     <div class="lightbox-tools" role="group" aria-label="图片控制">
-      <button data-zoom="out" data-icon="remove" title="缩小"></button>
-      <button data-zoom="reset" title="还原为 100%">100%</button>
-      <button data-zoom="in" data-icon="plus" title="放大"></button>
-      <button data-zoom="close" data-icon="close" title="关闭预览"></button>
+      <div class="lightbox-actions">
+        <button id="copyImage" aria-keyshortcuts="Meta+C Control+C" title="复制图片（⌘C / Ctrl+C）">复制图片</button>
+        <button id="saveImage" title="保存原图">保存</button>
+      </div>
+      <div>
+        <button data-zoom="out" data-icon="remove" title="缩小"></button>
+        <button data-zoom="reset" title="还原为 100%">100%</button>
+        <button data-zoom="in" data-icon="plus" title="放大"></button>
+        <button data-zoom="close" data-icon="close" title="关闭预览"></button>
+      </div>
     </div>
   </dialog>
   <script type="module" src="./chat-ui.ts"></script>

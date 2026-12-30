@@ -562,10 +562,13 @@ dialog::backdrop { background: color-mix(in srgb, var(--shade) 38%, transparent)
   display: flex; align-items: center; padding: 3px; border-radius: 30px; background: rgb(7 15 19 / 82%);
   box-shadow: 0 2px 12px rgb(0 0 0 / 16%), inset 0 0 0 1px rgb(255 255 255 / 18%);
 }
+#preview #notice { top: auto; bottom: calc(18px + env(safe-area-inset-bottom)) }
+.lightbox-tools > div { display: flex; align-items: center }
 #preview .lightbox-tools button {
   width: 40px; height: 40px; color: white; border-radius: 24px; font: 500 14px/1 var(--sans);
   font-variant-numeric: tabular-nums;
 }
+#preview .lightbox-actions button:not(:has(.icon)) { width: auto; padding-inline: 9px; white-space: nowrap }
 #preview .lightbox-tools [data-zoom="reset"] { width: 60px }
 .lightbox-tools [data-zoom="close"] { margin-left: 8px; position: relative }
 .lightbox-tools [data-zoom="close"]::before {
@@ -573,6 +576,15 @@ dialog::backdrop { background: color-mix(in srgb, var(--shade) 38%, transparent)
 }
 #preview .lightbox-tools button:hover { background: rgb(255 255 255 / 14%); color: white }
 #preview .lightbox-tools [aria-disabled="true"] { opacity: .45; cursor: default; background: none }
+@media (max-width: 365px) {
+  #preview .lightbox-tools button { width: 32px; font-size: 13px }
+  #preview .lightbox-actions button:not(:has(.icon)) { padding-inline: 6px }
+  #preview .lightbox-tools [data-zoom="reset"] { width: 50px }
+}
+@media (max-width: 305px) {
+  .lightbox-tools { flex-direction: column; border-radius: 22px }
+  .lightbox-frame { top: calc(104px + env(safe-area-inset-top)) }
+}
 
 /* The saved preference applies only where both columns fit. */
 @media (width < 560px) {

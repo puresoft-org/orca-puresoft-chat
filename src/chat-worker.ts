@@ -356,6 +356,7 @@ export function startChatWorker(
   })
   handle('chat.sendTyping', (c, { convId, isTyping }) => c.sendTyping(convId, isTyping))
   handle('chat.readClipboardImages', (_, { limit }, images) => images.readClipboard(limit))
+  handle('chat.copyImagePart', (_, part, images) => images.copyImagePart(part))
   handle('chat.discardClipboardImages', (_, { ids }, images) => images.discard(ids))
   handle('chat.discardUpload', (_, { uploadId }, images) => images.discardUpload(uploadId))
   handle('chat.uploadAttachment', (_, input, images) => images.uploadAttachment(input))

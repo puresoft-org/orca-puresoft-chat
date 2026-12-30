@@ -1,6 +1,6 @@
 import type { PluginBridgeApi } from 'orca/host'
 import type { Attachment } from './chat-attachments.ts'
-import { checkSticker, imageChunk, imageFilename, imageMime, type ImageUpload } from './chat-protocol.ts'
+import { checkSticker, imageChunk, imageFilename, imageMime, type ImagePart, type ImageUpload } from './chat-protocol.ts'
 import type { UserMessage } from './sdk/types.ts'
 
 // Orca can give isolated frames an opaque origin without randomUUID().
@@ -37,7 +37,12 @@ async function uploadParts<T>(plugin: PluginBridgeApi, convId: string, image: At
     if (!id) throw new Error('未收到附件 ID')
     return id
   }
-  const { file } = image
+  return transferFile(plugin, convId, image.file, signal, upload)
+}
+
+async function transferFile<T>(plugin: PluginBridgeApi, convId: string, file: File, signal: AbortSignal,
+  send: (part: ImagePart) => Promise<T | null>,
+) {
   const uploadId = messageId()
   const step = imageChunk * 3 / 4
   const filename = imageFilename(file.name, file.type)
@@ -48,18 +53,28 @@ async function uploadParts<T>(plugin: PluginBridgeApi, convId: string, image: At
       signal.throwIfAborted()
       let chars = ''
       for (let i = 0; i < bytes.length; i += 8192) chars += String.fromCharCode(...bytes.subarray(i, i + 8192))
-      const id = await upload({
+      const result = await send({
         convId, uploadId, offset, data: btoa(chars), filename, mimeType: file.type, final: offset + step >= file.size,
       })
-      if (id) return id
+      if (result) return result
     }
     throw new Error('未收到附件 ID')
   } catch (error) {
-    if (!signal.aborted) {
+    // A local clipboard transfer can be cancelled by closing just the
+    // lightbox, while its worker session stays alive.
+    if (!signal.aborted || !convId) {
       await plugin.request('chat.discardUpload', { uploadId }).catch(() => {})
     }
     throw error
   }
+}
+
+// The desktop guest can deny Clipboard API writes. Transfer the PNG locally
+// to the trusted worker using the same bounded frames as outgoing attachments.
+export function copyViaWorker(plugin: PluginBridgeApi, png: Blob, signal: AbortSignal) {
+  const file = new File([png], 'image.png', { type: 'image/png' })
+  return transferFile(plugin, '', file, signal, part =>
+    mediaRequest(() => plugin.request('chat.copyImagePart', part, options), signal))
 }
 
 export function uploadAttachment(plugin: PluginBridgeApi, convId: string, image: Attachment, signal: AbortSignal) {

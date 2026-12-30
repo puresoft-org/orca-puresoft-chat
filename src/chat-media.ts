@@ -1,5 +1,6 @@
 import type { MediaObject } from './sdk/types.ts'
 import { bindLightbox } from './chat-lightbox.ts'
+import { bindImageActions } from './chat-image-actions.ts'
 import { attachmentName } from './chat-media-mode.ts'
 import { videoLimit, videoTypes } from './chat-protocol.ts'
 import { mediaRequest } from './chat-upload.ts'
@@ -10,16 +11,20 @@ const { plugin } = window.orca
 const preview = get<HTMLDialogElement>('#preview')
 const full = get<HTMLImageElement>('#preview img')
 
-function showPreview(src: string, save: () => Promise<void>) {
-  const saveButton = action('存为表情包', save, '', 'saveSticker')
-  get('#preview .lightbox-tools').prepend(saveButton)
+function showPreview(src: string, name: string, saveSticker: () => Promise<void>) {
+  const sticker = action('存为表情包', saveSticker, '', 'saveSticker')
+  get('#preview .lightbox-actions').append(sticker)
   full.src = src
   preview.showModal()
   const unbind = bindLightbox(preview)
+  const unbindActions = bindImageActions(preview, name, toast)
   preview.addEventListener('close', () => {
     unbind()
-    saveButton.remove()
+    unbindActions()
+    sticker.remove()
     full.removeAttribute('src')
+    const notice = preview.querySelector<HTMLElement>('#notice')
+    if (notice) notice.hidden = true
   }, { once: true })
 }
 
@@ -169,7 +174,7 @@ export function attachment(media: MediaObject, inline: boolean, save: () => Prom
       if (video) return playVideo(media)
       const image = await loadImage(media.id, button)
       if (image && !button.closest('[hidden]') && !document.querySelector('dialog[open]')) {
-        showPreview(image.src, save)
+        showPreview(image.src, name, save)
       }
     }, 'fileTile')
     button.title = (video ? '播放视频 · ' : '查看大图 · ') + name
@@ -187,7 +192,7 @@ export function attachment(media: MediaObject, inline: boolean, save: () => Prom
   button.dataset.id = media.id
   button.title = '查看大图 · ' + name
   button.disabled = true
-  button.onclick = () => showPreview(button.querySelector('img')!.src, save)
+  button.onclick = () => showPreview(button.querySelector('img')!.src, name, save)
   if (media.width && media.height) button.style.aspectRatio = String(Math.max(.75, Math.min(media.width / media.height, 3)))
   observer.observe(button)
   return button

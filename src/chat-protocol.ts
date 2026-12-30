@@ -28,6 +28,7 @@ export type ImagePart = {
 // These are base64 character counts. Leave room for names and the RPC envelope.
 export const imageChunk = 60 * 1024
 export const imageDownloadChunk = 192 * 1024
+export const imageDownloadLimit = 25 * 1024 * 1024
 export const videoTypes = ['video/mp4', 'video/quicktime', 'video/webm']
 export const videoLimit = 200 * 1024 * 1024
 export const uploadLimit = 15 * 1024 * 1024
@@ -94,6 +95,7 @@ declare module 'orca' {
     'chat.sendTyping': { input: { convId: string; isTyping: boolean }; output: boolean }
     'chat.uploadImage': { input: ImagePart; output: Message | null }
     'chat.readClipboardImages': { input: { limit: number }; output: ClipboardImage[] }
+    'chat.copyImagePart': { input: ImagePart; output: true | null }
     'chat.discardClipboardImages': { input: { ids: string[] }; output: null }
     'chat.discardUpload': { input: { uploadId: string }; output: null }
     'chat.uploadAttachment': { input: ImageUpload; output: string | null }

@@ -127,6 +127,45 @@ function buildWindowsClipboardScript(limit: number): string {
 
 export type ClipboardSource = { bytes: Buffer; filename: string; preview: string }
 
+export const pasteboardWriter = String.raw`
+ObjC.import('AppKit')
+function writePng(board) {
+  const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
+  board.clearContents
+  if (!board.setDataForType(data, 'public.png')) throw Error('Clipboard unavailable')
+}
+`
+
+const windowsWriter = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$stream = [System.IO.MemoryStream]::new()
+try {
+  [Console]::OpenStandardInput().CopyTo($stream)
+  $stream.Position = 0
+  $image = [System.Drawing.Image]::FromStream($stream)
+  try { [System.Windows.Forms.Clipboard]::SetImage($image) }
+  finally { $image.Dispose() }
+} finally { $stream.Dispose() }
+`
+
+// Only validated PNG bytes go over stdin. Never put image data in arguments or on disk.
+export async function writeClipboardPng(bytes: Buffer, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const mac = process.platform === 'darwin'
+  if (!mac && process.platform !== 'win32') throw new Error('不支持写入剪贴板')
+  const args = mac
+    ? ['-l', 'JavaScript', '-e', pasteboardWriter + '\nwritePng($.NSPasteboard.generalPasteboard)']
+    : ['-STA', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
+      '-EncodedCommand', Buffer.from(windowsWriter, 'utf16le').toString('base64')]
+  await new Promise<void>((resolve, reject) => {
+    const child = execFile(mac ? '/usr/bin/osascript' : 'powershell.exe', args,
+      { signal, timeout: 15000, windowsHide: true }, error => error ? reject(error) : resolve())
+    child.stdin!.on('error', reject).end(bytes)
+  })
+}
+
 async function readFileImage(path: string) {
   if (process.platform === 'win32') {
     const info = await lstat(path)
