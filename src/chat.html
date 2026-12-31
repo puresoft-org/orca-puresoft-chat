@@ -64,6 +64,7 @@
         <div class="grow">
           <strong id="roomTitle"></strong>
           <small id="roomState" role="status" hidden></small>
+          <small id="typing" role="status"></small>
           <small id="roomInfo"></small>
         </div>
         <button id="botCollapse" aria-label="Bot 长消息默认折叠显示摘要（&gt;120 字）" aria-pressed="true" aria-controls="flow">Bot 摘要</button>
@@ -73,7 +74,6 @@
         <button id="older" hidden>查看更早消息</button>
         <div id="flow"></div>
       </div>
-      <div id="typing" role="status"></div>
       <footer>
         <div id="mentions" role="listbox" hidden></div>
         <section id="expressions" role="dialog" aria-label="表情与表情包" hidden>

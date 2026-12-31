@@ -34,14 +34,13 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
   const rows = new Map<number, { message: Message; node: HTMLElement; confirmed?: boolean; turn?: ReturnType<typeof createTurn> }>()
   const folded = new Set<string>()
   const expanded = new Set<string>()
+  const typing = new Map<string, { name: string; bot: boolean; timer: number }>()
   let botCollapseEnabled = true
   let inline = false
   let room: ConversationSummary | undefined
   let me = ''
   let generation = 0
   let windowId = 0
-  let typingTimer = 0
-  let typing = ''
   let loading = false
   let readPending = 0
   let cursor = 0
@@ -71,9 +70,20 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     const info = room.type === 'group' ? (online ? online + ' 位成员在线' : room.members.length + ' 位成员')
       : (peer?.type === 'bot' ? 'Bot · ' : '') + (peer?.online ? '在线' : '离线')
     get('#roomInfo').textContent = info
-    get('#typing').textContent = typing
     get('#add').hidden = room.type !== 'group'
     composer.refresh(room)
+  }
+
+  function renderTyping() {
+    const humans: string[] = []
+    const bots: string[] = []
+    for (const { name, bot } of typing.values()) (bot ? bots : humans).push(name)
+    const parts = []
+    if (humans.length) parts.push(humans.join('、') + ' 正在输入…')
+    if (bots.length) parts.push(bots.join('、') + ' 响应中')
+    const text = parts.join(' · ')
+    const status = get('#typing')
+    if (status.textContent !== text) status.textContent = text
   }
 
   function read() {
@@ -498,9 +508,9 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
 
   function open(next?: ConversationSummary, self = '', refresh = true, cached?: MessagePage) {
     generation++
-    clearTimeout(typingTimer)
-    typing = ''
-    get('#typing').textContent = ''
+    for (const { timer } of typing.values()) clearTimeout(timer)
+    typing.clear()
+    renderTyping()
     loading = false
     pinned = true
     cursor = readPending = 0
@@ -563,13 +573,15 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
       const old = rows.get(data.seq)?.message
       if (old && old.id === data.message_id) incoming({ ...old, status: 'recalled', content: '', summary: undefined, mentions: undefined, media: [], extend: undefined })
     },
-    typing(data: UserEvents['typing']) {
-      if (room?.id !== data.conversation_id || data.user_id === me) return
-      clearTimeout(typingTimer)
-      const bot = room.members.some(member => member.user_id === data.user_id && member.type === 'bot')
-      typing = data.is_typing ? data.display_name + (bot ? ' 响应中' : ' 正在输入…') : ''
-      header()
-      typingTimer = window.setTimeout(() => { typing = ''; header() }, 5000)
+    typing({ conversation_id, user_id, display_name, is_typing }: UserEvents['typing']) {
+      if (room?.id !== conversation_id || user_id === me) return
+      clearTimeout(typing.get(user_id)?.timer)
+      if (is_typing) {
+        const bot = room.members.some(member => member.user_id === user_id && member.type === 'bot')
+        const timer = window.setTimeout(() => { typing.delete(user_id); renderTyping() }, 5000)
+        typing.set(user_id, { name: display_name, bot, timer })
+      } else typing.delete(user_id)
+      renderTyping()
     },
     reset() { open(); outbox.clear(); folded.clear(); expanded.clear(); composer.clear() },
   }

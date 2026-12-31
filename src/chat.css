@@ -235,19 +235,18 @@ h3, .hint { color: var(--muted); font-size: 12px; margin: 10px }
   border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   gap: 4px; background: var(--canvas); color: var(--ink);
 }
+/* Connection status takes priority over typing, then presence, on one line. */
+.roomHead small { height: 1lh }
 #roomState { color: color-mix(in srgb, var(--danger) 75%, var(--ink)) }
-#roomState:not([hidden]) + #roomInfo { display: none }
-#botCollapse { font-size: 11px; padding: 0 6px; white-space: nowrap }
-#botCollapse[aria-pressed=true] { color: var(--link); background: var(--subtle) }
-#typing {
-  display: block; flex: none; padding: 6px 18px 16px; color: var(--muted); font-size: 12px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-#typing:empty { display: none }
+#roomState:not([hidden]) ~ small,
+#typing:empty,
+#typing:not(:empty) + #roomInfo { display: none }
 #typing::before {
-  content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 7px; vertical-align: -1px;
+  content: ''; display: inline-block; box-sizing: border-box; width: 10px; height: 10px; margin-right: 5px; vertical-align: -1px;
   border-radius: 50%; border: 1px solid var(--line); border-top-color: currentColor;
 }
+#botCollapse { font-size: 11px; padding: 0 6px; white-space: nowrap }
+#botCollapse[aria-pressed=true] { color: var(--link); background: var(--subtle) }
 #history { flex: 1; padding: 0 18px; overflow-anchor: none }
 #older { display: flex; font-size: 12px; margin: 6px auto; padding: 0 12px }
 #flow { padding: 14px 0 23px; display: flex; flex-direction: column; gap: 16px }

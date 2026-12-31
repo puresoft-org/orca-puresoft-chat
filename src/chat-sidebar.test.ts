@@ -119,14 +119,22 @@ test('both expand controls indicate unread messages outside the active conversat
 const css = readFileSync(new URL('./chat.css', import.meta.url), 'utf8')
 const html = readFileSync(new URL('./chat.html', import.meta.url), 'utf8')
 
+test('one clipped subtitle prioritizes connection status, then typing, then room info', () => {
+  const header = html.match(/<header class="roomHead">([^]*?)<\/header>/)![1]
+  assert.match(header, /<small id="roomState" role="status" hidden><\/small>\s*<small id="typing" role="status"><\/small>\s*<small id="roomInfo"><\/small>/)
+  assert.equal(html.match(/id="typing"/g)?.length, 1)
+  assert.match(css, /#roomState:not\(\[hidden\]\) ~ small,\s*#typing:empty,\s*#typing:not\(:empty\) \+ #roomInfo\s*\{ display: none/)
+  assert.match(css, /\.roomHead small\s*\{ height: 1lh/)
+  assert.match(css, /\bsmall,[^{]*\{[^}]*white-space: nowrap;[^}]*overflow: hidden;[^}]*text-overflow: ellipsis/)
+  assert.match(css, /#typing::before,[^{]*\{ animation: spin /)
+})
+
 test('the room header replaces peer presence during connection loss, even with the sidebar collapsed', async () => {
   const { collapse, state } = setup({ get: async () => null, set: async () => {} })
   const account = { dataset: {} } as HTMLElement
   const room = {} as HTMLElement
   await collapse.onclick!()
   assert.equal(state.collapsed, true)
-  assert.match(html, /<header class="roomHead">[^]*?id="roomState" role="status" hidden><\/small>\s*<small id="roomInfo"/)
-  assert.match(css, /#roomState:not\(\[hidden\]\) \+ #roomInfo\s*\{ display: none/)
   for (const [ws, text] of [['connecting', '连接中'], ['disconnected', '本机离线'], ['reconnecting', '正在重连']] as const) {
     displayConnection(account, room, ws, false)
     assert.equal(account.dataset.state, ws)
@@ -139,6 +147,7 @@ test('the room header replaces peer presence during connection loss, even with t
   displayConnection(account, room, 'connected', false)
   assert.equal(account.textContent, '在线')
   assert.equal(room.hidden, true)
+  assert.equal(room.textContent, '')
   assert.equal(state.collapsed, true)
 })
 

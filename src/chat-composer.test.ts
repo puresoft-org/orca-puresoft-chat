@@ -318,6 +318,59 @@ function groupMessage(content: string, seq = 1) {
   } satisfies Message
 }
 
+test('typing preserves room info, tracks overlapping people and bots, and clears when switching rooms', async () => {
+  const conv = group()
+  await room.open(conv, 'me', false)
+  const typing = get('#typing')
+  const info = get('#roomInfo')
+  const send = (user_id: string, display_name: string, is_typing = true, conversation_id = 'g') =>
+    room.typing({ conversation_id, user_id, display_name, is_typing })
+  assert.equal(info.textContent, '4 位成员')
+  send('me', '本人')
+  send('other', '其他会话', true, 'elsewhere')
+  assert.equal(typing.textContent, '')
+  send('other', '小李')
+  assert.equal(typing.textContent, '小李 正在输入…')
+  send('shrimp', '🦐哥')
+  send('other', '小李')
+  assert.equal(typing.textContent, '小李、🦐哥 正在输入…')
+  send('bot', '助手')
+  send('other', '小李', false)
+  assert.equal(typing.textContent, '🦐哥 正在输入… · 助手 响应中')
+  conv.members[1].online = true
+  room.header()
+  assert.equal(info.textContent, '1 位成员在线')
+  send('shrimp', '🦐哥', false)
+  assert.equal(typing.textContent, '助手 响应中')
+  send('bot', '助手', false)
+  assert.equal(typing.textContent, '')
+  assert.equal(info.textContent, '1 位成员在线')
+  send('bot', '助手')
+  await open('b')
+  assert.equal(typing.textContent, '')
+  assert.equal(info.textContent, '离线')
+})
+
+test('each typing indicator expires five seconds after its own last update', async () => {
+  await room.open(group(), 'me', false)
+  mock.timers.enable({ apis: ['setTimeout'] })
+  const schedule = mock.method(globals.window, 'setTimeout', setTimeout)
+  try {
+    const human = { conversation_id: 'g', user_id: 'other', display_name: '小李', is_typing: true }
+    room.typing(human)
+    room.typing({ ...human, user_id: 'bot', display_name: '助手' })
+    mock.timers.tick(2000)
+    room.typing(human)
+    mock.timers.tick(3000)
+    assert.equal(get('#typing').textContent, '小李 正在输入…')
+    mock.timers.tick(2000)
+    assert.equal(get('#typing').textContent, '')
+  } finally {
+    schedule.mock.restore()
+    mock.timers.reset()
+  }
+})
+
 const candidates = () => get('#mentions').querySelectorAll('.candidate')
 
 test('group picker enforces boundaries, selection and composition, lists bots first and binds same labels to distinct handles', async () => {
