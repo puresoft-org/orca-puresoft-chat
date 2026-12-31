@@ -13,7 +13,7 @@ import type { PuresoftUserClient } from './sdk/user.ts'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGNoWL0MD2IYlcaGAPMNtaW1v1hDAAAAAElFTkSuQmCC', 'base64')
 const source = 'data:image/png;base64,' + png.toString('base64')
 
-function setup(src = source) {
+function setup(src = source, getOriginal?: () => Promise<string>) {
   const notices: string[] = []
   const writes: Record<string, Blob>[] = []
   const saved: { suggestedName: string; mimeType: string; data: ArrayBuffer }[] = []
@@ -32,7 +32,11 @@ function setup(src = source) {
   }
   const doc = Object.assign(new EventTarget(), {
     defaultView: win, selection: '', getSelection() { return this.selection },
-    createElement(tag: string) { assert.equal(tag, 'canvas'); return canvas },
+    createElement(tag: string) {
+      if (tag === 'img') return { ownerDocument: doc, src: '', naturalWidth: 1640, naturalHeight: 984 }
+      assert.equal(tag, 'canvas')
+      return canvas
+    },
   })
   const image = { ownerDocument: doc, src, width: 50, height: 30, naturalWidth: 820, naturalHeight: 492 }
   const copy = new EventTarget(), save = new EventTarget()
@@ -40,7 +44,7 @@ function setup(src = source) {
     open: true, ownerDocument: doc,
     querySelector(key: string) { return key === 'img' ? image : key === '#copyImage' ? copy : save },
   }
-  const unbind = bindImageActions(dialog as unknown as HTMLDialogElement, '照片.jpg', text => notices.push(text))
+  const unbind = bindImageActions(dialog as unknown as HTMLDialogElement, '照片.jpg', text => notices.push(text), getOriginal)
   function press(init: KeyboardEventInit) {
     const event = Object.assign(new Event('keydown', { cancelable: true }), { key: 'c' }, init)
     doc.dispatchEvent(event)
@@ -120,6 +124,51 @@ test('saveAs preserves original JPEG bytes and name and treats cancellation as s
   save.dispatchEvent(new Event('click'))
   await setImmediate()
   assert.deepEqual(notices, ['图片已保存'])
+})
+
+test('copy, Cmd/Ctrl+C and save wait for the original even when the preview is still visible', async () => {
+  let release!: (value: string) => void
+  const original = new Promise<string>(resolve => { release = resolve })
+  const { copy, save, press, writes, saved } = setup('data:image/png;base64,AAAA', () => original)
+  copy.dispatchEvent(new Event('click'))
+  save.dispatchEvent(new Event('click'))
+  await setImmediate()
+  assert.deepEqual([writes.length, saved.length], [0, 0])
+  release(source)
+  await setImmediate()
+  for (const key of [{ ctrlKey: true }, { metaKey: true }]) {
+    assert.ok(press(key))
+    await setImmediate()
+  }
+  assert.equal(writes.length, 3)
+  for (const item of writes) assert.deepEqual(Buffer.from(await item['image/png'].arrayBuffer()), png)
+  assert.deepEqual(Buffer.from(saved[0].data), png)
+  assert.equal(saved[0].suggestedName, '照片.png')
+})
+
+test('an early copy decodes the original JPEG into the full-resolution canvas, never the displayed preview', async () => {
+  const jpeg = 'data:image/jpeg;base64,/9j/'
+  const { copy, canvas, image } = setup(source, async () => jpeg)
+  copy.dispatchEvent(new Event('click'))
+  await setImmediate()
+  assert.deepEqual([canvas.width, canvas.height], [1640, 984])
+  assert.notEqual(canvas.drawn[0], image)
+  assert.equal((canvas.drawn[0] as HTMLImageElement).src, jpeg)
+})
+
+test('failure or closing while waiting never copies or saves a compressed image', async () => {
+  for (const closed of [false, true]) {
+    const { copy, save, writes, saved, notices, unbind } = setup(source, async () => {
+      if (!closed) throw Error('offline')
+      return source
+    })
+    copy.dispatchEvent(new Event('click'))
+    save.dispatchEvent(new Event('click'))
+    if (closed) unbind()
+    await setImmediate()
+    assert.deepEqual([writes, saved], [[], []])
+    assert.equal(notices.length, closed ? 0 : 2)
+  }
 })
 
 test('desktop clipboard fallback reassembles local PNG chunks once without uploading or accepting other formats', async () => {

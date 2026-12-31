@@ -448,6 +448,17 @@ pre code { background: transparent; border: none; padding: 0; user-select: text;
   width: 128px; max-height: 128px; aspect-ratio: auto !important; border-radius: 0; background: transparent;
 }
 .stickerMessage .photo img { max-height: 128px; object-fit: contain }
+.photo.compactPhoto, .extendCard .photo {
+  width: 68px; height: 64px; border-radius: 9px; background: var(--subtle); padding: 0;
+}
+.photo.compactPhoto img, .extendCard .photo img { height: 100%; object-fit: cover }
+.extendCard {
+  display: flex; flex-direction: column; max-width: 100%; gap: 6px; padding: 9px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.extendCard small { color: var(--muted); font-size: 11px }
+.extendCard strong { font-size: 13px; line-height: 1.45 }
+.extendCard .gallery > .photo:only-child { width: 190px; height: auto; max-height: 230px }
 #videoPreview { width: min(680px, 94vw) }
 #videoPreview .external { font-size: 12px; padding: 0 5px }
 #videoPreview video { display: block; width: 100%; max-height: 75vh }
@@ -551,7 +562,7 @@ dialog::backdrop { background: color-mix(in srgb, var(--shade) 38%, transparent)
   position: absolute; inset: calc(64px + env(safe-area-inset-top)) 0 env(safe-area-inset-bottom);
   display: flex; align-items: center; justify-content: center; overflow: clip;
 }
-.lightbox-frame img { flex: none; max-width: 100%; max-height: 100%; cursor: zoom-in; -webkit-user-drag: none }
+.lightbox-frame img { flex: none; object-fit: contain; max-width: 100%; max-height: 100%; cursor: zoom-in; -webkit-user-drag: none }
 .lightbox-frame img.zoomed { cursor: grab }
 .lightbox-frame img.zoomed:active { cursor: grabbing }
 @media (prefers-reduced-motion: no-preference) {

@@ -5,6 +5,7 @@ import {
   type ClipboardImage, type ImagePart, type ImageUpload,
 } from './chat-protocol.ts'
 import { readClipboardImages, writeClipboardPng, type ClipboardSource } from './chat-clipboard.ts'
+import type { ExtendCard, MediaVariant } from './sdk/types.ts'
 import type { PuresoftUserClient } from './sdk/user.ts'
 
 // Leave space for two concurrent full-size downloads after base64 encoding.
@@ -14,6 +15,14 @@ const transfers = {
   sticker: { allowed: stickerTypes, limit: stickerLimit, error: '表情包不能超过 5 MiB' },
   video: { allowed: videoTypes, limit: videoLimit, error: '视频超过 200 MiB' },
   clipboard: { allowed: ['image/png'], limit: imageDownloadLimit, error: '图片超过 25 MiB' },
+}
+
+type LoadedImage = { url: string; variant: MediaVariant }
+type LoadedVideo = { bytes: Uint8Array; variant: MediaVariant; mimeType?: string }
+
+function variantKey(id: string, variant: MediaVariant) {
+  if (variant !== 'preview' && variant !== 'original') throw new Error('无效媒体版本')
+  return variant + ':' + id
 }
 
 type Kind = 'image' | 'sticker' | 'video'
@@ -28,10 +37,13 @@ type Upload = Pick<ImagePart, 'convId' | 'filename' | 'mimeType'> & {
 export class ChatImages {
   private readonly uploads = new Map<string, Upload>()
   private readonly clipboard = new Map<string, ClipboardSource>()
+  private readonly covers = new Map<string, { url: string; preview_url?: string }>()
   private readonly cache = new Map<string, string>()
-  private readonly pending = new Map<string, Promise<string>>()
+  private readonly pending = new Map<string, Promise<LoadedImage>>()
   private size = 0
-  private video?: { id: string; bytes: Promise<Uint8Array>; expiry?: NodeJS.Timeout }
+  private video?: {
+    key: string; controller: AbortController; transfer: Promise<LoadedVideo>; expiry?: NodeJS.Timeout
+  }
 
   constructor(
     private readonly client: PuresoftUserClient,
@@ -150,40 +162,98 @@ export class ChatImages {
     return media
   }
 
-  private async download(id: string) {
-    const bytes = Buffer.from(await this.client.downloadMedia(id, imageDownloadLimit))
+  // Normal covers have a durable ID and can renew through /media/{id}/url.
+  // For a URL-only card retain its two signed links inside this login. Never
+  // accept a remote URL from an image RPC or persist one in the snapshot.
+  coverId(card: ExtendCard) {
+    if (card.cover_media_id || !card.id || !card.cover_url) return card.cover_media_id
+    if (!/^https:\/\//i.test(card.cover_url)) return
+    const id = 'cover:' + card.id
+    this.covers.delete(id)
+    if (this.covers.size >= 256) this.covers.delete(this.covers.keys().next().value!)
+    const preview = card.cover_preview_url
+    this.covers.set(id, { url: card.cover_url, preview_url: preview && /^https:\/\//i.test(preview) ? preview : undefined })
+    return id
+  }
+
+  private async image(id: string, variant: MediaVariant, originalUrl?: string): Promise<LoadedImage> {
+    const cover = this.covers.get(id)
+    if (variant === 'preview' && cover && !cover.preview_url) return this.image(id, 'original', cover.url)
+    const key = variantKey(id, variant)
+    const cached = this.cache.get(key)
+    if (cached) {
+      this.cache.delete(key)
+      this.cache.set(key, cached)
+      return { url: cached, variant }
+    }
+    let pending = this.pending.get(key)
+    if (!pending) {
+      pending = this.download(id, variant, originalUrl).finally(() => {
+        if (this.pending.get(key) === pending) this.pending.delete(key)
+      })
+      this.pending.set(key, pending)
+    }
+    return pending
+  }
+
+  private async download(id: string, variant: MediaVariant, signed?: string): Promise<LoadedImage> {
+    const cover = this.covers.get(id)
+    if (variant === 'preview') {
+      const links = cover ?? await this.client.getMediaUrl(id)
+      // A pending/legacy media object has no preview. Cache its bytes only
+      // under original, so a later message.update can immediately get a preview.
+      if (!links.preview_url) {
+        this.pending.delete(variantKey(id, variant))
+        return this.image(id, 'original', links.url)
+      }
+      signed = links.preview_url
+    } else if (cover) signed = cover.url
+    const bytes = signed
+      ? await this.client.downloadSignedMedia(signed, imageDownloadLimit)
+      : await this.client.downloadMedia(id, imageDownloadLimit)
+    this.signal.throwIfAborted()
     const mime = imageMime(bytes)
     if (!mime) throw new Error('图片格式不支持')
-    const url = 'data:' + mime + ';base64,' + bytes.toString('base64')
+    const url = 'data:' + mime + ';base64,' + Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
     while (this.cache.size >= 64 || this.size + url.length > cacheBudget) {
       const oldest = this.cache.keys().next().value!
       this.size -= this.cache.get(oldest)!.length
       this.cache.delete(oldest)
     }
-    this.cache.set(id, url)
+    this.cache.set(variantKey(id, variant), url)
     this.size += url.length
-    return url
+    return { url, variant }
   }
 
   private releaseVideo() {
     clearTimeout(this.video?.expiry)
+    this.video?.controller.abort()
     this.video = undefined
   }
 
-  // The desktop frame can play blobs, but cannot load a remote video URL. Keep at
-  // most one transfer per login and release abandoned previews after a short idle.
-  async videoPart(id: string, offset: number) {
+  private async downloadVideo(id: string, variant: MediaVariant, signal: AbortSignal): Promise<LoadedVideo> {
+    const links = await this.client.getMediaUrl(id)
+    signal.throwIfAborted()
+    const preview = variant === 'preview' && links.preview_url
+    const bytes = await this.client.downloadSignedMedia(preview || links.url, videoLimit, signal)
+    return { bytes, variant: preview ? 'preview' : 'original', mimeType: preview ? links.compressed_mime_type : undefined }
+  }
+
+  // Retain one blob transfer per login. A new selection supersedes an
+  // abandoned download, including an upgrade still waiting on storage.
+  async videoPart(id: string, offset: number, variant: MediaVariant = 'original') {
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('无效视频偏移量')
     this.signal.throwIfAborted()
-    if (!offset && this.video?.id !== id) {
-      if (this.video && !this.video.expiry) throw new Error('正在下载另一个视频')
+    const key = variantKey(id, variant)
+    if (!offset) {
       this.releaseVideo()
-      this.video = { id, bytes: this.client.downloadMedia(id, videoLimit) }
+      const controller = new AbortController()
+      this.video = { key, controller, transfer: this.downloadVideo(id, variant, controller.signal) }
     }
     const current = this.video
-    if (!current || current.id !== id) throw new Error('请重新打开视频')
+    if (!current || current.key !== key) throw new Error('请重新打开视频')
     try {
-      const bytes = await current.bytes
+      const { bytes, variant: actual, mimeType } = await current.transfer
       this.signal.throwIfAborted()
       if (current !== this.video || offset >= bytes.length) throw new Error('视频读取失败')
       const end = Math.min(offset + 512 * 1024, bytes.length)
@@ -191,25 +261,17 @@ export class ChatImages {
       clearTimeout(current.expiry)
       if (end === bytes.length) this.video = undefined
       else current.expiry = setTimeout(() => this.releaseVideo(), 30_000).unref()
-      return { data, total: bytes.length }
+      return { data, total: bytes.length, variant: actual, mimeType }
     } catch (error) {
       if (current === this.video) this.releaseVideo()
       throw error
     }
   }
 
-  async get(id: string, offset = 0) {
-    let url = this.cache.get(id)
-    if (url) {
-      this.cache.delete(id)
-      this.cache.set(id, url)
-    } else {
-      if (!this.pending.has(id)) {
-        this.pending.set(id, this.download(id).finally(() => this.pending.delete(id)))
-      }
-      url = await this.pending.get(id)!
-    }
+  async get(id: string, offset = 0, variant: MediaVariant = 'original') {
+    this.signal.throwIfAborted()
+    const { url, variant: actual } = await this.image(id, variant)
     if (!Number.isSafeInteger(offset) || offset < 0 || offset >= url.length) throw new Error('图片读取失败')
-    return { data: url.slice(offset, offset + imageDownloadChunk), total: url.length }
+    return { data: url.slice(offset, offset + imageDownloadChunk), total: url.length, variant: actual }
   }
 }

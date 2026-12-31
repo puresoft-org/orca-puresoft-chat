@@ -1,8 +1,8 @@
 import { imageDownloadLimit, imageTypes } from './chat-protocol.ts'
 import { copyViaWorker } from './chat-upload.ts'
 
-// The panel already has the original. Some isolated frames disallow even
-// fetch(data:...) through connect-src, so decode the worker's base64 locally.
+// Isolated frames can block fetch(data:...) through connect-src.
+// Decode the worker's base64 locally.
 async function original(src: string) {
   if (src.startsWith('blob:')) {
     const blob = await (await fetch(src)).blob()
@@ -17,8 +17,12 @@ async function original(src: string) {
   return new Blob([bytes], { type: header[1] })
 }
 
-async function clipboardPng(image: HTMLImageElement) {
-  if (image.src.startsWith('data:image/png;base64,')) return original(image.src)
+async function clipboardPng(image: HTMLImageElement, src: string) {
+  if (src.startsWith('data:image/png;base64,')) return original(src)
+  if ((image.currentSrc || image.src) !== src) {
+    image = image.ownerDocument.createElement('img')
+    image.src = src
+  }
   if (!image.naturalWidth) await image.decode()
   const { naturalWidth: width, naturalHeight: height } = image
   if (!width || !height || width * height > 40_000_000) throw new Error('图片尺寸无效或过大')
@@ -51,7 +55,8 @@ async function saveOriginal(doc: Document, src: string, name: string) {
   return '已请求下载图片'
 }
 
-export function bindImageActions(dialog: HTMLDialogElement, name: string, toast: (text: string) => void) {
+export function bindImageActions(dialog: HTMLDialogElement, name: string, toast: (text: string) => void,
+  getOriginal?: () => Promise<string>) {
   const image = dialog.querySelector('img')!
   const copy = dialog.querySelector<HTMLButtonElement>('#copyImage')!
   const save = dialog.querySelector<HTMLButtonElement>('#saveImage')!
@@ -59,6 +64,13 @@ export function bindImageActions(dialog: HTMLDialogElement, name: string, toast:
   const win = doc.defaultView!
   const controller = new AbortController()
   const { signal } = controller
+
+  async function source() {
+    const src = getOriginal ? await getOriginal() : image.src
+    signal.throwIfAborted()
+    if (!dialog.open) throw new Error()
+    return src
+  }
 
   function notify(message: string) {
     if (message && dialog.open && !signal.aborted) toast(message)
@@ -75,7 +87,7 @@ export function bindImageActions(dialog: HTMLDialogElement, name: string, toast:
   }
 
   async function writeImage(event: Event) {
-    const png = await clipboardPng(image)
+    const png = await clipboardPng(image, await source())
     if (signal.aborted) return ''
     const clipboard = win.navigator.clipboard
     if (clipboard?.write && win.ClipboardItem) {
@@ -96,7 +108,7 @@ export function bindImageActions(dialog: HTMLDialogElement, name: string, toast:
 
   const copyImage = (event: Event) => run(copy, () => writeImage(event), '无法复制图片，请点击「保存」下载原图')
   copy.addEventListener('click', copyImage, { signal })
-  save.addEventListener('click', () => run(save, () => saveOriginal(doc, image.src, name), '保存图片失败，请重试'), { signal })
+  save.addEventListener('click', () => run(save, async () => saveOriginal(doc, await source(), name), '保存图片失败，请重试'), { signal })
   doc.addEventListener('keydown', event => {
     if (!dialog.open || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
         event.metaKey === event.ctrlKey || event.key.toLowerCase() !== 'c' || doc.getSelection()?.toString()) return

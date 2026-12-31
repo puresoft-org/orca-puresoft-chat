@@ -1,6 +1,6 @@
 import type {
   ConnectionState, ConversationMember, ConversationSummary, Friend, FriendRequest, FriendResponse,
-  Message, MessagePage, MessageQuery, ReadResult, SaveStickerResponse, Sticker, User, UserEvents, UserMessage,
+  MediaVariant, Message, MessagePage, MessageQuery, ReadResult, SaveStickerResponse, Sticker, User, UserEvents, UserMessage,
 } from './sdk/types.ts'
 
 export type Contact = Pick<Friend, 'user_id' | 'username' | 'display_name' | 'type' | 'online'> & { remark?: string }
@@ -27,7 +27,7 @@ export type ImagePart = {
 // Orca allows 64 KiB for a panel request, versus 1 MiB for its result.
 // These are base64 character counts. Leave room for names and the RPC envelope.
 export const imageChunk = 60 * 1024
-export const imageDownloadChunk = 192 * 1024
+export const imageDownloadChunk = imageChunk
 export const imageDownloadLimit = 25 * 1024 * 1024
 export const videoTypes = ['video/mp4', 'video/quicktime', 'video/webm']
 export const videoLimit = 200 * 1024 * 1024
@@ -69,6 +69,8 @@ export function videoMime(bytes: Uint8Array) {
   if (/^(isom|iso[2-9]|mp4[12]|avc1|M4V |MSNV|dash|3gp[4-9])$/.test(header.slice(8))) return 'video/mp4'
 }
 
+type MediaPart = { data: string; total: number; variant?: MediaVariant; mimeType?: string }
+
 type Events = Omit<UserEvents, 'error'> & { signedOut: null; reload: null }
 export type ChatEvent = { [K in keyof Events]: { event: K; data: Events[K] } }[keyof Events]
 
@@ -103,8 +105,8 @@ declare module 'orca' {
     'chat.saveSticker': { input: { mediaId: string; label?: string }; output: SaveStickerResponse }
     'chat.deleteSticker': { input: { stickerId: string }; output: null }
     'chat.uploadSticker': { input: ImageUpload; output: Sticker | null }
-    'chat.getImageData': { input: { mediaId: string; offset?: number }; output: { data: string; total: number } }
-    'chat.getVideoData': { input: { mediaId: string; offset: number }; output: { data: string; total: number } }
+    'chat.getImageData': { input: { mediaId: string; offset?: number; variant?: MediaVariant }; output: MediaPart }
+    'chat.getVideoData': { input: { mediaId: string; offset: number; variant?: MediaVariant }; output: MediaPart }
     'chat.getVideoUrl': { input: { mediaId: string }; output: string }
     'chat.getWorkspaceContext': { output: string }
   }

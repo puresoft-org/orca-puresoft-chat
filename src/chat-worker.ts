@@ -21,9 +21,15 @@ type UserFactory = (options: UserClientOptions) => PuresoftUserClient
 type Request = Extract<keyof PluginRequests, `chat.${string}`>
 
 // The frame never consumes remote image URLs or private profile fields.
-function panelData<T>(data: T): T {
+function panelData<T>(data: T, images?: ChatImages): T {
   return JSON.parse(JSON.stringify(data, (key, value) => {
     if (key === 'url') return ''
+    if (key === 'preview_url' || key === 'cover_url' || key === 'cover_preview_url') return undefined
+    if (value?.preview_url) return { ...value, has_preview: true }
+    if (value?.cover_url || value?.cover_preview_url) {
+      return { ...value, cover_media_id: images?.coverId(value) ?? value.cover_media_id,
+        has_cover_preview: !!value.cover_preview_url }
+    }
     if (key === 'avatar_url' || key === 'thumbnail_url') return null
     if (['email', 'key_hint', 'has_access_key', 'access_token', 'refresh_token', 'accessToken',
       'refreshToken', 'personalKey', 'personal_key', 'password', 'access_key'].includes(key)) return undefined
@@ -35,13 +41,13 @@ function summary(conv: ConversationSummary) {
   const last = conv.last_message
   return {
     ...conv,
-    last_message: last && { ...last, content: last.content.slice(0, 180), media: [], reply_to: null },
+    last_message: last && { ...last, content: last.content.slice(0, 180), media: [], extend: undefined, reply_to: null },
   }
 }
 
 // Users can send 32K characters per message. A full page can exceed the RPC budget.
-function fitPage(page: MessagePage, forward: boolean) {
-  const messages = panelData(page.messages)
+function fitPage(page: MessagePage, forward: boolean, images: ChatImages) {
+  const messages = panelData(page.messages, images)
   let size = 0
   for (let i = 0; i < messages.length; i++) {
     size += Buffer.byteLength(JSON.stringify(messages[forward ? i : messages.length - 1 - i])) + 1
@@ -76,7 +82,7 @@ export function startChatWorker(
 
   function post(event: ChatEvent) {
     if (stopped) return
-    orca.panels.post('chat', panelData(event))
+    orca.panels.post('chat', panelData(event, active?.images))
   }
 
   function flushStreams() {
@@ -254,7 +260,7 @@ export function startChatWorker(
     // Usually one local RPC can paint both columns. Large pages are fetched
     // separately so they don't put the room list over the 1 MiB result limit.
     if (cache.selected) {
-      data.page = fitPage({ messages: cache.select(cache.selected), has_more: true }, false)
+      data.page = fitPage({ messages: cache.select(cache.selected), has_more: true }, false, active.images)
       if (Buffer.byteLength(JSON.stringify(data)) > 900 * 1024) delete data.page
     }
     return data
@@ -327,22 +333,22 @@ export function startChatWorker(
   handle('chat.openDM', (c, { peerId }) => created(c, c.createDM(peerId)))
   handle('chat.createGroup', (c, { title, memberIds }) => created(c, c.createGroup(title, memberIds)))
   handle('chat.addGroupMembers', async (c, { convId, memberIds }) => panelData(await c.addGroupMembers(convId, memberIds)))
-  handle('chat.cachedMessages', (_, { convId }) =>
-    fitPage({ messages: active?.cache?.select(convId) ?? [], has_more: true }, false))
-  handle('chat.syncRoom', async (c, { convId, cursor }) => {
+  handle('chat.cachedMessages', (_, { convId }, images) =>
+    fitPage({ messages: active?.cache?.select(convId) ?? [], has_more: true }, false, images))
+  handle('chat.syncRoom', async (c, { convId, cursor }, images) => {
     const cache = active?.cache
     const page = cache ? await cache.align(c, convId, cursor) : await c.listMessages(convId, { limit: 50 })
-    return fitPage(page, false)
+    return fitPage(page, false, images)
   })
-  handle('chat.listMessages', async (c, { convId, ...query }) => {
+  handle('chat.listMessages', async (c, { convId, ...query }, images) => {
     const page = await c.listMessages(convId, query)
     if (active?.client === c && !query.beforeSeq) active.cache?.remember(convId, page.messages)
-    return fitPage(page, query.afterSeq !== undefined)
+    return fitPage(page, query.afterSeq !== undefined, images)
   })
-  handle('chat.sendMessage', async (c, { convId, payload }) => {
+  handle('chat.sendMessage', async (c, { convId, payload }, images) => {
     const message = await c.sendMessage(convId, payload)
     if (active?.client === c) active.cache?.receive(message)
-    return panelData(message)
+    return panelData(message, images)
   })
   handle('chat.recallMessage', async (c, { convId, msgId }) => {
     const message = await c.recallMessage(convId, msgId)
@@ -371,8 +377,8 @@ export function startChatWorker(
       client_msg_id: input.uploadId, type: 'image', media_ids: [id],
     })) : null
   })
-  handle('chat.getImageData', (_, { mediaId, offset }, images) => images.get(mediaId, offset))
-  handle('chat.getVideoData', (_, { mediaId, offset }, images) => images.videoPart(mediaId, offset))
+  handle('chat.getImageData', (_, { mediaId, offset, variant }, images) => images.get(mediaId, offset, variant))
+  handle('chat.getVideoData', (_, { mediaId, offset, variant }, images) => images.videoPart(mediaId, offset, variant))
   handle('chat.getVideoUrl', async (c, { mediaId }) => {
     const { url } = await c.getMediaUrl(mediaId)
     const link = new URL(url)

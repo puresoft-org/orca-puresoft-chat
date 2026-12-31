@@ -7,7 +7,8 @@ import { startChatWorker } from './chat-worker.ts'
 import { PuresoftUserClient, type UserClientOptions } from './sdk/user.ts'
 import { DEFAULT_SERVER } from './sdk/http.ts'
 import { imageChunk, imageDownloadChunk, uploadLimit, type ImagePart } from './chat-protocol.ts'
-import type { Friend, Message, Sticker } from './sdk/types.ts'
+import { cardItems, mediaState } from './chat-media-mode.ts'
+import type { Friend, MediaObject, Message, Sticker } from './sdk/types.ts'
 
 const credentials = { accessToken: 'jwt-test', refreshToken: 'psr_test', serverUrl: DEFAULT_SERVER }
 const tokens = { access_token: credentials.accessToken, refresh_token: credentials.refreshToken, expires_in: 3600 }
@@ -15,9 +16,11 @@ const me = { id: 'self', username: 'alice', display_name: 'Alice', key_hint: 'pr
 const conversation = { id: 'c', title: 'Group', type: 'group', members: [], last_message: null, last_seq: 0, last_read_seq: 0, unread_count: 0 }
 const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(imageDownloadChunk)])
 const clip = Buffer.concat([Buffer.from('1a45dfa3', 'hex'), Buffer.alloc(600 * 1024, 9)])
+const small = Buffer.from('GIF89a-small')
 const incoming = [{ id: 'request', status: 'pending' }, { id: 'old', status: 'accepted' }]
 
 async function setup(saved = '', revoked = false, fail = false, options: {
+  previews?: Set<string>
   storage?: Record<string, unknown>; history?: Message[]; serverUrl?: string; broken?: boolean; friends?: Friend[]; deviceName?: string
 } = {}) {
   const host = mockHost({
@@ -111,6 +114,16 @@ async function setup(saved = '', revoked = false, fail = false, options: {
           media_id: 'p', upload_url: 'https://storage.googleapis.com/put', upload_headers: { authorization: 'bad' },
         })
         if (path.endsWith('/complete')) return Response.json({ media: { id: 'p' } })
+        if (path.endsWith('/url') && options.previews?.has(path.split('/')[2])) {
+          const video = path === '/media/clip/url'
+          return Response.json({
+            url: 'https://storage.googleapis.com/' + (video ? 'clip' : 'get'),
+            preview_url: 'https://storage.googleapis.com/' + (video ? 'short' : 'small'),
+            compression_status: 'ready', compressed_mime_type: video ? 'video/webm' : 'image/gif',
+          })
+        }
+        if (path.endsWith('/small')) return new Response(small)
+        if (path.endsWith('/short')) return new Response(clip.subarray(0, 128))
         if (path === '/media/clip/url') return Response.json({ url: 'https://storage.googleapis.com/clip' })
         if (path === 'https://storage.googleapis.com/clip') return new Response(clip)
         if (path.endsWith('/url')) return Response.json({ url: 'https://storage.googleapis.com/get' })
@@ -302,6 +315,44 @@ test('chunked image uploads, bounded data URLs and session cache never pass GCS 
   } finally { await worker.deactivate() }
 })
 
+test('concurrent preview and original image chunks use separate downloads, caches and MIME types', async () => {
+  const { worker, calls } = await setup(saved, false, false, { previews: new Set(['p']) })
+  try {
+    const get = (variant?: 'original' | 'preview') => worker.request('chat.getImageData', { mediaId: 'p', variant })
+    const [preview, original, duplicate] = await Promise.all([get('preview'), get(), get('preview')])
+    assert.deepEqual(duplicate, preview)
+    assert.equal(preview.data, 'data:image/gif;base64,' + small.toString('base64'))
+    assert.equal(preview.variant, 'preview')
+    assert.equal(original.variant, 'original')
+    assert.ok(Buffer.byteLength(JSON.stringify(original)) < 64 * 1024)
+    const next = await worker.request('chat.getImageData', { mediaId: 'p', variant: 'original', offset: original.data.length })
+    assert.equal(original.data + next.data, 'data:image/png;base64,' + png.toString('base64'))
+    assert.deepEqual(await get('original'), original)
+    assert.deepEqual(await get('preview'), preview)
+    const transfers = calls.filter(c => c.path.startsWith('https://storage.'))
+    assert.deepEqual(transfers.map(c => c.bearer), [null, null])
+    await assert.rejects(get('other' as 'preview'))
+  } finally { await worker.deactivate() }
+})
+
+test('video previews select the compressed format, with original chunk isolation and external links', async () => {
+  const { worker } = await setup(saved, false, false, { previews: new Set(['clip']) })
+  try {
+    const get = (variant: 'preview' | 'original', offset = 0) =>
+      worker.request('chat.getVideoData', { mediaId: 'clip', offset, variant })
+    const preview = await get('preview')
+    assert.equal(preview.variant, 'preview')
+    assert.equal(preview.mimeType, 'video/webm')
+    assert.deepEqual(Buffer.from(preview.data, 'base64'), clip.subarray(0, 128))
+    const original = await get('original')
+    const offset = Buffer.from(original.data, 'base64').length
+    assert.equal(original.total, clip.length)
+    await assert.rejects(get('preview', offset))
+    assert.deepEqual(Buffer.from((await get('original', offset)).data, 'base64'), clip.subarray(offset))
+    assert.equal(await worker.request('chat.getVideoUrl', { mediaId: 'clip' }), 'https://storage.googleapis.com/clip')
+  } finally { await worker.deactivate() }
+})
+
 test('video preview chunks fit the RPC budget, renew signed URLs and are discarded after playback', async () => {
   const { worker, calls } = await setup(saved)
   try {
@@ -467,6 +518,74 @@ const historyRow = (seq: number, values: Partial<Message> = {}): Message => ({
   sender_id: 'other', sender: { ...me, id: 'other', type: 'human', avatar_url: 'private' },
   media: [], client_msg_id: '', reply_to: null, reply_to_id: null,
   status: 'normal', created_at: stamp, updated_at: stamp, ...values,
+})
+
+test('message.update refreshes pending media, cover and album with unchanged timestamps and no signed URLs in panel or storage', async () => {
+  const previews = new Set<string>()
+  const { worker, host, emit } = await setup(saved, false, false, { previews })
+  const item = (id: string) => ({
+    id, kind: 'image', filename: id + '.png', url: 'https://private/full',
+    ...(previews.has(id) ? { compression_status: 'ready', preview_url: 'https://private/small' } : { compression_status: 'pending' }),
+  }) as MediaObject
+  const row = () => historyRow(1, {
+    media: [item('p')], extend: { cards: [{
+      id: 'card', kind: 'social_link', platform: 'douyin', status: 'ready',
+      cover_media_id: 'cover', cover_url: 'https://private/cover',
+      cover_preview_url: previews.has('cover') ? 'https://private/cover-small' : null,
+      media_ids: ['album'], media: [item('album')],
+    }] },
+  })
+  const read = async () => (await worker.request('chat.cachedMessages', { convId: 'c' })).messages[0]
+  const preview = (mediaId: string) => worker.request('chat.getImageData', { mediaId, variant: 'preview' })
+  try {
+    await worker.request('chat.getBootstrap')
+    emit('message.new', { conversation_id: 'c', message: row() })
+    const pending = await read()
+    const original = await preview('p')
+    assert.equal(original.variant, 'original')
+    for (const id of ['p', 'cover', 'album']) previews.add(id)
+    emit('message.update', { conversation_id: 'c', message: row() })
+    const updated = await read()
+    assert.deepEqual(worker.posts.at(-1)?.payload, { event: 'message.update', data: { conversation_id: 'c', message: updated } })
+    assert.equal(updated.updated_at, pending.updated_at)
+    assert.notEqual(mediaState(pending), mediaState(updated))
+    assert.equal(updated.media[0].has_preview, true)
+    const card = updated.extend!.cards![0]
+    assert.equal(card.has_cover_preview, true)
+    assert.deepEqual(cardItems(card).map(({ media }) => [media.id, media.has_preview]), [['cover', true], ['album', true]])
+    for (const id of previews) assert.equal((await preview(id)).variant, 'preview')
+    assert.deepEqual(await worker.request('chat.getImageData', { mediaId: 'p' }), original)
+    assert.doesNotMatch(JSON.stringify([worker.posts, updated]), /private|preview_url|cover_url/)
+  } finally { await worker.deactivate() }
+  const { storage, secrets } = host.data()
+  assert.doesNotMatch(JSON.stringify(storage), /private|preview_url|cover_url/)
+  const restored = await setup(String(secrets.userSession), false, false, { storage })
+  try {
+    const page = await restored.worker.request('chat.cachedMessages', { convId: 'c' })
+    assert.equal(page.messages[0].extend?.cards?.[0].cover_media_id, 'cover')
+    assert.equal(page.messages[0].media[0].compression_status, 'ready')
+    restored.emit('message.recall', { conversation_id: 'c', message_id: 'm1', seq: 1 })
+    const recalled = await restored.worker.request('chat.cachedMessages', { convId: 'c' })
+    assert.equal(recalled.messages[0].extend, undefined)
+  } finally { await restored.worker.deactivate() }
+})
+
+test('a URL-only card cover stays inside the worker with distinct preview and original bytes', async () => {
+  const history = [historyRow(1, { extend: { cards: [{
+    id: 'link', kind: 'social_link', platform: 'douyin', status: 'ready',
+    cover_url: 'https://storage.googleapis.com/get', cover_preview_url: 'https://storage.googleapis.com/small',
+  }] } })]
+  const { worker, calls } = await setup(saved, false, false, { history })
+  try {
+    const page = await worker.request('chat.listMessages', { convId: 'c', limit: 50 })
+    assert.doesNotMatch(JSON.stringify(page), /storage.googleapis.com/)
+    const mediaId = page.messages[0].extend!.cards![0].cover_media_id!
+    const thumb = await worker.request('chat.getImageData', { mediaId, variant: 'preview' })
+    const full = await worker.request('chat.getImageData', { mediaId, variant: 'original' })
+    assert.equal(thumb.data, 'data:image/gif;base64,' + small.toString('base64'))
+    assert.match(full.data, /^data:image\/png;/)
+    assert.deepEqual(calls.slice(-2).map(c => c.bearer), [null, null])
+  } finally { await worker.deactivate() }
 })
 
 test('worker replaces a stalled handshake and a socket left open through sleep', async () => {

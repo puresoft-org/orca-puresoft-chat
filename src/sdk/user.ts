@@ -218,6 +218,10 @@ export class PuresoftUserClient extends ChatSocket<UserEvents> {
     return this.#http.downloadMedia(this, id, maxBytes)
   }
 
+  downloadSignedMedia(url: string, maxBytes: number, signal?: AbortSignal) {
+    return this.#http.downloadSignedMedia(url, maxBytes, signal)
+  }
+
   connect() {
     if (!this.#session) throw unauthorized()
     super.connect()

@@ -1,9 +1,8 @@
-import type { MediaObject } from './sdk/types.ts'
+import type { MediaVariant } from './sdk/types.ts'
 import { bindLightbox } from './chat-lightbox.ts'
 import { bindImageActions } from './chat-image-actions.ts'
-import { attachmentName } from './chat-media-mode.ts'
-import { videoLimit, videoTypes } from './chat-protocol.ts'
-import { mediaRequest } from './chat-upload.ts'
+import { attachmentName, hasPreview, type DisplayMedia } from './chat-media-mode.ts'
+import { imageData, upgradeImage, upgradeVideo, videoData } from './chat-media-data.ts'
 import { isVideo, pasteImages, type AddImages, type Attachment } from './chat-attachments.ts'
 import { action, element, get, icon, openExternal, toast } from './chat-view.ts'
 
@@ -11,39 +10,55 @@ const { plugin } = window.orca
 const preview = get<HTMLDialogElement>('#preview')
 const full = get<HTMLImageElement>('#preview img')
 
-function showPreview(src: string, name: string, saveSticker: () => Promise<void>) {
-  const sticker = action('存为表情包', saveSticker, '', 'saveSticker')
-  get('#preview .lightbox-actions').append(sticker)
-  full.src = src
+let selection = 0
+let clearPreview: (() => void) | undefined
+
+function showPreview(image: HTMLImageElement, media: DisplayMedia, saveSticker?: () => Promise<void>) {
+  clearPreview?.()
+  const item = ++selection
+  const current = () => item === selection && preview.open
+  const sticker = saveSticker && action('存为表情包', saveSticker, '', 'saveSticker')
+  if (sticker) get('#preview .lightbox-actions').append(sticker)
+  const width = media.width && media.width > 0 ? media.width + 'px' : ''
+  full.style.width = width || (image.dataset.variant === 'preview' ? '100%' : '')
+  full.src = image.src
   preview.showModal()
   const unbind = bindLightbox(preview)
-  const unbindActions = bindImageActions(preview, name, toast)
-  preview.addEventListener('close', () => {
+  const original = image.dataset.variant === 'original' ? undefined :
+    upgradeImage(full, async () => (await imageData(plugin, media.id, 'original', current)).src, current)
+  const unbindActions = bindImageActions(preview, attachmentName(media), toast, original)
+  clearPreview = () => {
+    clearPreview = undefined
     unbind()
     unbindActions()
-    sticker.remove()
+    sticker?.remove()
     full.removeAttribute('src')
     const notice = preview.querySelector<HTMLElement>('#notice')
     if (notice) notice.hidden = true
-  }, { once: true })
+  }
 }
 
-async function loadImage(mediaId: string, button: HTMLButtonElement) {
-  let uri = ''
-  for (;;) {
-    if (!button.isConnected) return
-    const { data, total } = await mediaRequest(() =>
-      plugin.request('chat.getImageData', { mediaId, offset: uri.length }, { timeoutMs: 120000 }))
-    if (!data || total > 36 * 1024 * 1024) throw new Error()
-    uri += data
-    if (uri.length >= total) break
+// close is queued by the browser. An older close must not tear down a
+// different image opened in the same frame.
+preview.onclose = () => { if (!preview.open) clearPreview?.() }
+
+async function loadImage(mediaId: string, button: HTMLButtonElement,
+  variant: MediaVariant = 'preview'): Promise<HTMLImageElement | undefined> {
+  const current = () => button.isConnected
+  try {
+    const data = await imageData(plugin, mediaId, variant, current)
+    if (!current()) return
+    const image = element('img')
+    image.alt = button.classList.contains('photo') ? '聊天图片' : ''
+    image.dataset.variant = data.variant
+    image.src = data.src
+    await image.decode()
+    if (current()) return image
+  } catch (error) {
+    if (!current()) return
+    if (variant === 'preview') return loadImage(mediaId, button, 'original')
+    throw error
   }
-  if (!/^data:image\/(png|gif|jpeg|webp|heic);base64,/.test(uri)) throw new Error()
-  const image = element('img')
-  image.alt = button.classList.contains('photo') ? '聊天图片' : ''
-  image.src = uri
-  await image.decode()
-  if (button.isConnected) return image
 }
 
 // Decode images only when they approach the viewport. Limit concurrent transfers
@@ -107,14 +122,17 @@ export function forgetImages(node: HTMLElement) {
 }
 
 const videoPreview = get<HTMLDialogElement>('#videoPreview')
+let clearVideo: (() => void) | undefined
+videoPreview.onclose = () => { if (!videoPreview.open) clearVideo?.() }
 
-async function playVideo(media: MediaObject) {
+async function playVideo(media: DisplayMedia) {
+  clearVideo?.()
   const video = get<HTMLVideoElement>('#videoPreview video')
   const external = get<HTMLButtonElement>('#videoPreview .external')
   const status = get('#videoPreview [role=status]')
   const controller = new AbortController()
   const { signal } = controller
-  let url = ''
+  const urls: string[] = []
   get('#videoPreview strong').textContent = attachmentName(media)
   get('#videoPreview button[title]').onclick = () => videoPreview.close()
   external.hidden = !window.orca.shell
@@ -126,15 +144,16 @@ async function playVideo(media: MediaObject) {
   video.onerror = failed
   status.textContent = '正在载入视频…'
   videoPreview.showModal()
-  videoPreview.addEventListener('close', () => {
+  clearVideo = () => {
+    clearVideo = undefined
     controller.abort()
-    external.onclick = video.onerror = null
+    external.onclick = video.onerror = video.oncanplay = video.onloadeddata = video.onloadedmetadata = null
     video.hidden = true
     video.pause()
     video.removeAttribute('src')
     video.load()
-    if (url) URL.revokeObjectURL(url)
-  }, { once: true })
+    for (const url of urls) URL.revokeObjectURL(url)
+  }
 
   // A fresh signed link is also available for codecs the host cannot play.
   if (window.orca.shell) void plugin.request('chat.getVideoUrl', { mediaId: media.id }).then(link => {
@@ -143,38 +162,52 @@ async function playVideo(media: MediaObject) {
     external.onclick = () => openExternal(link).catch(() => toast('视频链接打开失败'))
   }).catch(() => {})
 
+  function progress(percent: number) {
+    status.textContent = '正在载入视频 ' + percent + '%'
+  }
+  async function loadOriginal() {
+    video.oncanplay = null
+    video.onerror = failed
+    try {
+      const { blob } = await videoData(plugin, media, 'original', signal)
+      if (signal.aborted || !videoPreview.open) return
+      const url = URL.createObjectURL(blob)
+      urls.push(url)
+      if (video.error) {
+        status.textContent = ''
+        video.hidden = false
+        video.removeAttribute('controlslist')
+        video.src = url
+      } else upgradeVideo(video, url, signal)
+    } catch { if (video.error && !signal.aborted) failed() }
+  }
   try {
-    const chunks: Blob[] = []
-    let offset = 0
-    for (;;) {
-      const { data, total } = await mediaRequest(() =>
-        plugin.request('chat.getVideoData', { mediaId: media.id, offset }, { timeoutMs: 120000 }), signal)
-      if (!data || total > videoLimit) throw new Error()
-      const decoded = atob(data)
-      const bytes = new Uint8Array(decoded.length)
-      for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i)
-      chunks.push(new Blob([bytes]))
-      offset += bytes.length
-      if (offset >= total) break
-      status.textContent = '正在载入视频 ' + Math.floor(100 * offset / total) + '%'
-    }
-    const type = videoTypes.includes(media.mime_type) ? media.mime_type : 'video/mp4'
-    url = URL.createObjectURL(new Blob(chunks, { type }))
+    const first = await videoData(plugin, media, 'preview', signal, progress)
+      .catch(() => videoData(plugin, media, 'original', signal, progress))
+    if (signal.aborted || !videoPreview.open) return
     status.textContent = ''
     video.hidden = false
-    video.src = url
+    video.autoplay = true
+    if (first.variant === 'preview') {
+      video.setAttribute('controlslist', 'nodownload')
+      video.oncanplay = video.onerror = loadOriginal
+    } else video.removeAttribute('controlslist')
+    video.src = URL.createObjectURL(first.blob)
+    urls.push(video.src)
   } catch { if (!signal.aborted) failed() }
 }
 
-export function attachment(media: MediaObject, inline: boolean, save: () => Promise<void>, preview?: string) {
+export function attachment(media: DisplayMedia, inline: boolean, save?: () => Promise<void>, preview?: string) {
   const video = media.kind === 'video'
   const name = attachmentName(media)
-  if (video || !inline) {
+  // Keep compact mode lazy for older servers and uncompressed large files.
+  if (video || (!inline && !hasPreview(media))) {
     const button = action('', async () => {
-      if (video) return playVideo(media)
+      const item = ++selection
+      if (video) { void playVideo(media); return }
       const image = await loadImage(media.id, button)
-      if (image && !button.closest('[hidden]') && !document.querySelector('dialog[open]')) {
-        showPreview(image.src, name, save)
+      if (item === selection && image && !button.closest('[hidden]') && !document.querySelector('dialog[open]')) {
+        showPreview(image, media, save)
       }
     }, 'fileTile')
     button.title = (video ? '播放视频 · ' : '查看大图 · ') + name
@@ -182,7 +215,7 @@ export function attachment(media: MediaObject, inline: boolean, save: () => Prom
     button.append(icon(video ? 'play' : 'image'), element('span', '', name))
     return button
   }
-  const button = element('button', 'photo', '图片')
+  const button = element('button', inline ? 'photo' : 'photo compactPhoto', '图片')
   if (preview?.startsWith('data:image/')) {
     const thumb = element('img')
     thumb.src = preview
@@ -192,7 +225,7 @@ export function attachment(media: MediaObject, inline: boolean, save: () => Prom
   button.dataset.id = media.id
   button.title = '查看大图 · ' + name
   button.disabled = true
-  button.onclick = () => showPreview(button.querySelector('img')!.src, name, save)
+  button.onclick = () => showPreview(button.querySelector('img')!, media, save)
   if (media.width && media.height) button.style.aspectRatio = String(Math.max(.75, Math.min(media.width / media.height, 3)))
   observer.observe(button)
   return button
@@ -256,5 +289,5 @@ export function bindImages(active: () => boolean, add: AddImages) {
     drop.hidden = true
     add(Array.from(event.dataTransfer?.files ?? []), false)
   }
-  return () => { drop.hidden = true; preview.close(); videoPreview.close() }
+  return () => { selection++; drop.hidden = true; preview.close(); videoPreview.close() }
 }

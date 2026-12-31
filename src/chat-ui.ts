@@ -457,7 +457,7 @@ function pushed(frame: ChatEvent) {
     case 'message.recall': {
       const { conversation_id, message_id } = frame.data
       const last = session.conversations.find(c => c.id === conversation_id)?.last_message
-      if (last?.id === message_id) receive({ ...last, status: 'recalled', content: '', summary: undefined, mentions: undefined, media: [] })
+      if (last?.id === message_id) receive({ ...last, status: 'recalled', content: '', summary: undefined, mentions: undefined, media: [], extend: undefined })
       room.recall(frame.data)
       return
     }

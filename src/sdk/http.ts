@@ -93,6 +93,10 @@ export class Http {
 
   async downloadMedia(api: MediaApi, id: string, maxBytes = 200 * 1024 * 1024, signal?: AbortSignal): Promise<Uint8Array> {
     const { url } = await api.getMediaUrl(id, signal)
+    return this.downloadSignedMedia(url, maxBytes, signal)
+  }
+
+  async downloadSignedMedia(url: string, maxBytes: number, signal?: AbortSignal) {
     const transfer = this.#requestSignal(signal)
     const response = await this.#transfer(url, undefined, undefined, transfer)
     return this.#read(response, maxBytes, transfer)

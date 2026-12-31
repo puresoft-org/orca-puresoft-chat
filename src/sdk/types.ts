@@ -34,11 +34,24 @@ export interface MediaInput {
   duration_ms?: number
 }
 
-export interface MediaObject extends Required<MediaInput> {
+export type MediaVariant = 'preview' | 'original'
+
+interface MediaVersions {
+  url: string
+  preview_url?: string
+  compression_status?: 'pending' | 'ready' | 'skipped' | 'failed'
+  compressed_mime_type?: string
+  compressed_size_bytes?: number
+  compressed_width?: number
+  compressed_height?: number
+  thumbnail_url: string | null
+  // The panel gets availability flags in place of signed URLs.
+  has_preview?: boolean
+}
+
+export interface MediaObject extends Required<MediaInput>, MediaVersions {
   id: string
   size_bytes: number
-  url: string
-  thumbnail_url: string | null
   expires_at: string
 }
 
@@ -70,9 +83,7 @@ export interface PresignedMedia {
   expires_in: number
 }
 
-export interface MediaUrl {
-  url: string
-  thumbnail_url: string | null
+export interface MediaUrl extends MediaVersions {
   expires_in: number
 }
 
@@ -97,6 +108,22 @@ export interface ReplyPreview extends Pick<Message, 'id' | 'seq' | 'sender_id' |
   sender_name: string
 }
 
+export interface ExtendCard {
+  id: string
+  kind: 'social_link'
+  platform: 'douyin' | 'xiaohongshu'
+  status: 'pending' | 'ready' | 'failed'
+  title?: string
+  author?: string
+  content_type?: 'video' | 'images' | 'article'
+  cover_media_id?: string
+  cover_url?: string | null
+  cover_preview_url?: string | null
+  has_cover_preview?: boolean
+  media_ids?: string[]
+  media?: MediaObject[]
+}
+
 export interface Message {
   id: string
   conversation_id: string
@@ -108,6 +135,7 @@ export interface Message {
   content: string
   summary?: string
   media: MediaObject[]
+  extend?: { cards?: ExtendCard[] } | null
   reply_to_id: string | null
   reply_to: ReplyPreview | null
   mentions?: MessageMention[]

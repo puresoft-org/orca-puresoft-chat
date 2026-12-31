@@ -4,6 +4,7 @@ import { pasteImages, type Attachment } from './chat-attachments.ts'
 import { discardAttachments, forgetImages, observeSticker } from './chat-media.ts'
 import { mediaRequest, uploadSticker } from './chat-upload.ts'
 import { action, element, get, toast } from './chat-view.ts'
+import { hasPreview } from './chat-media-mode.ts'
 import { chatFailure } from './chat-errors.ts'
 
 const emoji = [
@@ -103,7 +104,8 @@ export function createStickerPanel(
       // A fresh signed URL alone shouldn't restart visible animations or interrupt a click.
       const previous = items
       if (previous?.length === next.length && next.every((s, i) =>
-        previous[i].id === s.id && previous[i].media_id === s.media_id && previous[i].label === s.label)) return
+        previous[i].id === s.id && previous[i].media_id === s.media_id && previous[i].label === s.label &&
+        hasPreview(previous[i].media) === hasPreview(s.media))) return
       items = next
       render()
     } catch {
