@@ -17,8 +17,6 @@ function showPreview(image: HTMLImageElement, media: DisplayMedia, saveSticker?:
   clearPreview?.()
   const item = ++selection
   const current = () => item === selection && preview.open
-  const sticker = saveSticker && action('存为表情包', saveSticker, '', 'saveSticker')
-  if (sticker) get('#preview .lightbox-actions').append(sticker)
   const width = media.width && media.width > 0 ? media.width + 'px' : ''
   full.style.width = width || (image.dataset.variant === 'preview' ? '100%' : '')
   full.src = image.src
@@ -26,12 +24,11 @@ function showPreview(image: HTMLImageElement, media: DisplayMedia, saveSticker?:
   const unbind = bindLightbox(preview)
   const original = image.dataset.variant === 'original' ? undefined :
     upgradeImage(full, async () => (await imageData(plugin, media.id, 'original', current)).src, current)
-  const unbindActions = bindImageActions(preview, attachmentName(media), toast, original)
+  const unbindActions = bindImageActions(preview, attachmentName(media), toast, original, saveSticker)
   clearPreview = () => {
     clearPreview = undefined
     unbind()
     unbindActions()
-    sticker?.remove()
     full.removeAttribute('src')
     const notice = preview.querySelector<HTMLElement>('#notice')
     if (notice) notice.hidden = true

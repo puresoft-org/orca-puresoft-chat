@@ -557,7 +557,7 @@ dialog::backdrop { background: color-mix(in srgb, var(--shade) 38%, transparent)
   width: 100vw; height: 100dvh; max-width: none; max-height: none; border: 0; border-radius: 0;
   background: transparent; box-shadow: none; touch-action: none; user-select: none; overflow: hidden;
 }
-#preview::backdrop { background: rgb(5 17 22 / 90%) }
+#preview::backdrop { background: rgb(10 13 17 / 93%); backdrop-filter: blur(10px) }
 .lightbox-frame {
   position: absolute; inset: calc(64px + env(safe-area-inset-top)) 0 env(safe-area-inset-bottom);
   display: flex; align-items: center; justify-content: center; overflow: clip;
@@ -568,34 +568,34 @@ dialog::backdrop { background: color-mix(in srgb, var(--shade) 38%, transparent)
 @media (prefers-reduced-motion: no-preference) {
   .lightbox-frame img.animating { transition: transform .2s ease-out }
 }
-.lightbox-tools {
-  position: absolute; left: 50%; top: calc(10px + env(safe-area-inset-top)); transform: translateX(-50%);
-  display: flex; align-items: center; padding: 3px; border-radius: 30px; background: rgb(7 15 19 / 82%);
-  box-shadow: 0 2px 12px rgb(0 0 0 / 16%), inset 0 0 0 1px rgb(255 255 255 / 18%);
-}
 #preview #notice { top: auto; bottom: calc(18px + env(safe-area-inset-bottom)) }
-.lightbox-tools > div { display: flex; align-items: center }
-#preview .lightbox-tools button {
-  width: 40px; height: 40px; color: white; border-radius: 24px; font: 500 14px/1 var(--sans);
-  font-variant-numeric: tabular-nums;
+.lightbox-tools {
+  position: absolute; inset-inline: min(12px, 4vw); top: calc(10px + env(safe-area-inset-top));
+  display: flex; align-items: center; color: white; font: 500 13px/1 var(--sans);
 }
-#preview .lightbox-actions button:not(:has(.icon)) { width: auto; padding-inline: 9px; white-space: nowrap }
-#preview .lightbox-tools [data-zoom="reset"] { width: 60px }
-.lightbox-tools [data-zoom="close"] { margin-left: 8px; position: relative }
-.lightbox-tools [data-zoom="close"]::before {
-  content: ""; position: absolute; left: -5px; height: 18px; width: 1px; background: rgb(255 255 255 / 24%);
+#preview .lightbox-tools button { color: white }
+#preview .lightbox-tools > button { width: min(38px, 16vw); height: 38px; border-radius: 50% }
+.lightbox-tools > button .icon { width: 20px; height: 20px }
+#preview .lightbox-tools [data-zoom="reset"] {
+  width: 52px; border-radius: var(--small-radius); font-variant-numeric: tabular-nums;
 }
-#preview .lightbox-tools button:hover { background: rgb(255 255 255 / 14%); color: white }
+#imageMore { margin-left: auto }
+#imageMore .icon { stroke-width: 3 }
+#preview .lightbox-tools button:hover, #imageMore[aria-expanded="true"] { background: rgb(255 255 255 / 10%) }
+#preview .lightbox-tools button:focus-visible { outline-color: white }
 #preview .lightbox-tools [aria-disabled="true"] { opacity: .45; cursor: default; background: none }
-@media (max-width: 365px) {
-  #preview .lightbox-tools button { width: 32px; font-size: 13px }
-  #preview .lightbox-actions button:not(:has(.icon)) { padding-inline: 6px }
-  #preview .lightbox-tools [data-zoom="reset"] { width: 50px }
+#imageMenu {
+  position: absolute; top: calc(100% + 6px); right: clamp(0px, 100% - 208px, 38px);
+  width: min(208px, 100%); padding: 5px; border-radius: var(--large-radius);
+  background: rgb(32 35 40 / 97%); border: 1px solid rgb(255 255 255 / 12%);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 32%); backdrop-filter: blur(16px);
 }
-@media (max-width: 305px) {
-  .lightbox-tools { flex-direction: column; border-radius: 22px }
-  .lightbox-frame { top: calc(104px + env(safe-area-inset-top)) }
+#imageMenu button {
+  width: 100%; min-height: 36px; justify-content: flex-start; padding: 0 10px; gap: 10px;
+  white-space: nowrap; font-weight: 400;
 }
+#imageMenu .icon { width: 16px; height: 16px; opacity: .86 }
+#imageMenu kbd { margin-left: auto; font: 12px/1 var(--sans); opacity: .65 }
 
 /* The saved preference applies only where both columns fit. */
 @media (width < 560px) {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import type { PluginBridgeApi } from 'orca/host'
 import { test } from 'orca/testing'
@@ -13,7 +14,7 @@ import type { PuresoftUserClient } from './sdk/user.ts'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGNoWL0MD2IYlcaGAPMNtaW1v1hDAAAAAElFTkSuQmCC', 'base64')
 const source = 'data:image/png;base64,' + png.toString('base64')
 
-function setup(src = source, getOriginal?: () => Promise<string>) {
+function setup(src = source, getOriginal?: () => Promise<string>, saveSticker?: () => Promise<void>) {
   const notices: string[] = []
   const writes: Record<string, Blob>[] = []
   const saved: { suggestedName: string; mimeType: string; data: ArrayBuffer }[] = []
@@ -32,6 +33,7 @@ function setup(src = source, getOriginal?: () => Promise<string>) {
   }
   const doc = Object.assign(new EventTarget(), {
     defaultView: win, selection: '', getSelection() { return this.selection },
+    activeElement: null as { matches(selector: string): boolean } | null,
     createElement(tag: string) {
       if (tag === 'img') return { ownerDocument: doc, src: '', naturalWidth: 1640, naturalHeight: 984 }
       assert.equal(tag, 'canvas')
@@ -39,19 +41,99 @@ function setup(src = source, getOriginal?: () => Promise<string>) {
     },
   })
   const image = { ownerDocument: doc, src, width: 50, height: 30, naturalWidth: 820, naturalHeight: 492 }
-  const copy = new EventTarget(), save = new EventTarget()
-  const dialog = {
-    open: true, ownerDocument: doc,
-    querySelector(key: string) { return key === 'img' ? image : key === '#copyImage' ? copy : save },
+  class Button extends EventTarget {
+    hidden = false
+    ariaExpanded = 'false'
+    matches() { return false }
+    focus() { doc.activeElement = this }
+    contains(target: EventTarget) { return target === this }
+    click() { this.dispatchEvent(new Event('click')) }
   }
-  const unbind = bindImageActions(dialog as unknown as HTMLDialogElement, '照片.jpg', text => notices.push(text), getOriginal)
-  function press(init: KeyboardEventInit) {
+  const more = new Button(), copy = new Button(), save = new Button(), sticker = new Button()
+  const menu = Object.assign(new EventTarget(), {
+    hidden: true,
+    contains: (target: EventTarget) => [copy, save, sticker].some(item => item.contains(target)),
+    querySelectorAll: () => [copy, save, sticker].filter(item => !item.hidden),
+  })
+  const nodes: Record<string, unknown> = {
+    img: image, '#imageMore': more, '#imageMenu': menu, '#copyImage': copy, '#saveImage': save, '#saveImageSticker': sticker,
+  }
+  const dialog = Object.assign(new EventTarget(), {
+    open: true, ownerDocument: doc,
+    querySelector(key: string) { return nodes[key] },
+  })
+  const unbind = bindImageActions(dialog as unknown as HTMLDialogElement, '照片.jpg', text => notices.push(text), getOriginal, saveSticker)
+  function press(init: KeyboardEventInit, target: EventTarget = doc) {
     const event = Object.assign(new Event('keydown', { cancelable: true }), { key: 'c' }, init)
-    doc.dispatchEvent(event)
+    target.dispatchEvent(event)
     return event.defaultPrevented
   }
-  return { win, doc, image, dialog, canvas, notices, writes, saved, copy, save, press, unbind }
+  return { win, doc, image, dialog, canvas, notices, writes, saved, copy, save, sticker, more, menu, press, unbind }
 }
+
+test('the lightbox keeps all three image actions and the copy shortcut inside a hidden menu', () => {
+  const html = readFileSync(new URL('./chat.html', import.meta.url), 'utf8')
+  const toolbar = html.split('class="lightbox-tools"')[1].split('</dialog>')[0]
+  const menu = toolbar.match(/<div id="imageMenu"[^>]*hidden>[^]*?<\/div>/)![0]
+  assert.match(menu, /复制图片[^]*⌘C \/ Ctrl\+C[^]*另存原图[^]*存为表情包/)
+  assert.match(toolbar, /aria-haspopup="menu" aria-controls="imageMenu" aria-expanded="false"/)
+  assert.doesNotMatch(toolbar.replace(menu, ''), /复制图片|另存原图|存为表情包/)
+})
+
+test('more toggles the menu, consumes the first outside tap or Escape, and restores focus', () => {
+  const { doc, dialog, more, menu, copy, save, sticker, press, unbind } = setup()
+  assert.ok(sticker.hidden)
+  more.click()
+  assert.deepEqual([menu.hidden, more.ariaExpanded], [false, 'true'])
+  assert.equal(doc.activeElement, copy)
+  assert.ok(press({ key: 'ArrowUp' }, dialog))
+  assert.equal(doc.activeElement, save)
+  more.click()
+  assert.ok(menu.hidden)
+  more.click()
+  assert.equal(dialog.dispatchEvent(new Event('cancel', { cancelable: true })), false)
+  assert.ok(menu.hidden)
+  let taps = 0
+  dialog.addEventListener('pointerdown', () => taps++)
+  more.click()
+  dialog.dispatchEvent(new Event('pointerdown'))
+  assert.ok(menu.hidden)
+  assert.equal(taps, 0)
+  dialog.dispatchEvent(new Event('pointerdown'))
+  assert.equal(taps, 1)
+  more.click()
+  dialog.addEventListener('keydown', () => { dialog.open = false })
+  assert.ok(press({ key: 'Escape' }, dialog))
+  assert.deepEqual([dialog.open, menu.hidden, more.ariaExpanded], [true, true, 'false'])
+  assert.equal(doc.activeElement, more)
+  assert.equal(press({ key: 'Escape' }, dialog), false)
+  assert.equal(dialog.open, false)
+  unbind()
+})
+
+test('menu actions dismiss immediately, save the selected sticker once and detach on close', async () => {
+  let saves = 0
+  const { more, menu, sticker, copy, save, writes, saved, doc, press, dialog, unbind } =
+    setup(source, undefined, async () => { saves++ })
+  assert.equal(sticker.hidden, false)
+  for (const item of [copy, save, sticker]) {
+    more.click()
+    item.click()
+    assert.ok(menu.hidden)
+    assert.equal(doc.activeElement, more)
+  }
+  sticker.click()
+  await setImmediate()
+  assert.deepEqual([writes.length, saved.length, saves], [1, 1, 1])
+  more.click()
+  assert.ok(press({ key: 'End' }, dialog))
+  assert.equal(doc.activeElement, sticker)
+  unbind()
+  more.click()
+  sticker.click()
+  assert.ok(menu.hidden)
+  assert.equal(saves, 1)
+})
 
 test('lightbox copies original PNG bytes once, without canvas or a URL/text item', async () => {
   const { copy, canvas, notices, writes } = setup()
@@ -85,7 +167,10 @@ test('Cmd/Ctrl+C only intercepts the open lightbox without text selection, compo
     await setImmediate()
   }
   for (const init of [{}, { ctrlKey: true, metaKey: true }, { altKey: true, ctrlKey: true }, { shiftKey: true, metaKey: true },
-    { ctrlKey: true, isComposing: true }, { ctrlKey: true, key: 'v' }]) assert.equal(press(init), false)
+    { ctrlKey: true, isComposing: true }, { metaKey: true, keyCode: 229 }, { ctrlKey: true, key: 'v' }]) assert.equal(press(init), false)
+  doc.activeElement = { matches: selector => selector.includes('textarea') }
+  assert.equal(press({ metaKey: true }), false)
+  doc.activeElement = null
   doc.selection = '保留选区'
   assert.equal(press({ ctrlKey: true }), false)
   doc.selection = ''
@@ -108,7 +193,7 @@ test('unavailable or denied clipboard and canvas failures suggest saving, withou
     await setImmediate()
     assert.deepEqual(writes, [])
     assert.equal(notices.length, 1)
-    assert.match(notices[0], failure === 'conversion' ? /无法复制.*保存/ : /无法写入剪贴板.*保存/)
+    assert.match(notices[0], failure === 'conversion' ? /无法复制.*另存原图/ : /无法写入剪贴板.*另存原图/)
     assert.doesNotMatch(notices[0], /private/)
   }
 })
@@ -129,15 +214,19 @@ test('saveAs preserves original JPEG bytes and name and treats cancellation as s
 test('copy, Cmd/Ctrl+C and save wait for the original even when the preview is still visible', async () => {
   let release!: (value: string) => void
   const original = new Promise<string>(resolve => { release = resolve })
-  const { copy, save, press, writes, saved } = setup('data:image/png;base64,AAAA', () => original)
-  copy.dispatchEvent(new Event('click'))
-  save.dispatchEvent(new Event('click'))
+  const { more, menu, copy, save, press, writes, saved } = setup('data:image/png;base64,AAAA', () => original)
+  more.click()
+  copy.click()
+  more.click()
+  save.click()
   await setImmediate()
   assert.deepEqual([writes.length, saved.length], [0, 0])
   release(source)
   await setImmediate()
   for (const key of [{ ctrlKey: true }, { metaKey: true }]) {
+    more.click()
     assert.ok(press(key))
+    assert.ok(menu.hidden)
     await setImmediate()
   }
   assert.equal(writes.length, 3)

@@ -27,6 +27,9 @@ const paths: Record<string, string> = {
   smile: 'M12 2.5a9.5 9.5 0 1 0 .01 0ZM8.5 9.5h.1M15.4 9.5h.1M8 14q4 5 8 0',
   saveSticker: 'M20.5 12v-5a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v9a4 4 0 0 0 4 4h5M8.5 9h.1M14.5 9h.1M8 13q2 3 5 1M18 15v7M14.5 18.5h7',
   remove: 'M4 12h16', plus: 'M4 12h16M12 4v16',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  copy: 'M10 8h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2v-9q0-2 2-2ZM15 5q0-2-2-2H5q-2 0-2 2v8q0 2 2 2',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4',
 }
 
 export function icon(name: string) {

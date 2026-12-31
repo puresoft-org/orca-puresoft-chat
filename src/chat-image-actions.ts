@@ -55,15 +55,74 @@ async function saveOriginal(doc: Document, src: string, name: string) {
   return '已请求下载图片'
 }
 
+function bindImageMenu(dialog: HTMLDialogElement, signal: AbortSignal) {
+  const more = dialog.querySelector<HTMLButtonElement>('#imageMore')!
+  const menu = dialog.querySelector<HTMLElement>('#imageMenu')!
+  const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button:not([hidden])'))
+
+  function open(index: number) {
+    menu.hidden = false
+    more.ariaExpanded = 'true'
+    items[index].focus()
+  }
+  function close() {
+    if (menu.hidden) return
+    menu.hidden = true
+    more.ariaExpanded = 'false'
+    if (dialog.open && !signal.aborted) more.focus()
+  }
+  more.addEventListener('click', () => menu.hidden ? open(0) : close(), { signal })
+  menu.addEventListener('wheel', event => event.stopPropagation(), { signal })
+  // Consume the first outside tap or Escape before the lightbox can close
+  // or start a drag. Keep the original trusted click for clipboard writes.
+  dialog.addEventListener('pointerdown', event => {
+    const target = event.target as Node
+    if (menu.hidden || menu.contains(target) || more.contains(target)) return
+    event.stopImmediatePropagation()
+    close()
+  }, { capture: true, signal })
+  dialog.addEventListener('cancel', event => {
+    if (menu.hidden) return
+    event.preventDefault()
+    close()
+  }, { signal })
+  dialog.addEventListener('keydown', event => {
+    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
+    const { key } = event
+    const last = items.length - 1
+    if (menu.hidden) {
+      if (event.target !== more || (key !== 'ArrowDown' && key !== 'ArrowUp')) return
+      open(key === 'ArrowDown' ? 0 : last)
+    } else {
+      const index = items.indexOf(dialog.ownerDocument.activeElement as HTMLButtonElement)
+      switch (key) {
+        case 'Tab': close(); return
+        case 'Escape': close(); break
+        case 'ArrowDown': open(index === last ? 0 : index + 1); break
+        case 'ArrowUp': open(index <= 0 ? last : index - 1); break
+        case 'Home': open(0); break
+        case 'End': open(last); break
+        default: return
+      }
+    }
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  }, { capture: true, signal })
+  return close
+}
+
 export function bindImageActions(dialog: HTMLDialogElement, name: string, toast: (text: string) => void,
-  getOriginal?: () => Promise<string>) {
+  getOriginal?: () => Promise<string>, saveSticker?: () => Promise<void>) {
   const image = dialog.querySelector('img')!
   const copy = dialog.querySelector<HTMLButtonElement>('#copyImage')!
   const save = dialog.querySelector<HTMLButtonElement>('#saveImage')!
+  const sticker = dialog.querySelector<HTMLButtonElement>('#saveImageSticker')!
   const doc = dialog.ownerDocument
   const win = doc.defaultView!
   const controller = new AbortController()
   const { signal } = controller
+  sticker.hidden = !saveSticker
+  const closeMenu = bindImageMenu(dialog, signal)
 
   async function source() {
     const src = getOriginal ? await getOriginal() : image.src
@@ -72,14 +131,13 @@ export function bindImageActions(dialog: HTMLDialogElement, name: string, toast:
     return src
   }
 
-  function notify(message: string) {
+  function notify(message: string | void) {
     if (message && dialog.open && !signal.aborted) toast(message)
   }
 
-  // Disabling the focused button would drop focus out of the dialog and
-  // break the existing zoom keys. Keep it focused while the action runs.
-  async function run(button: HTMLButtonElement, action: () => Promise<string>, failure: string) {
+  async function run(button: HTMLButtonElement, action: () => Promise<string | void>, failure: string) {
     if (!dialog.open || button.ariaDisabled === 'true') return
+    closeMenu()
     button.ariaDisabled = 'true'
     try { notify(await action()) }
     catch { notify(failure) }
@@ -99,25 +157,28 @@ export function bindImageActions(dialog: HTMLDialogElement, name: string, toast:
       }
     }
     // Only a user gesture in Orca's desktop guest can use the native writer.
-    if (!event.isTrusted || !win.orca.files) return '当前环境无法写入剪贴板，请点击「保存」下载原图'
-    if (png.size > imageDownloadLimit) return '图片过大，无法复制，请点击「保存」下载原图'
+    if (!event.isTrusted || !win.orca.files) return '当前环境无法写入剪贴板，请从「⋯」选择「另存原图」'
+    if (png.size > imageDownloadLimit) return '图片过大，无法复制，请从「⋯」选择「另存原图」'
     notify('正在复制图片…')
     await copyViaWorker(win.orca.plugin, png, signal)
     return '已复制图片'
   }
 
-  const copyImage = (event: Event) => run(copy, () => writeImage(event), '无法复制图片，请点击「保存」下载原图')
+  const copyImage = (event: Event) => run(copy, () => writeImage(event), '无法复制图片，请从「⋯」选择「另存原图」')
   copy.addEventListener('click', copyImage, { signal })
   save.addEventListener('click', () => run(save, async () => saveOriginal(doc, await source(), name), '保存图片失败，请重试'), { signal })
+  if (saveSticker) sticker.addEventListener('click', () => run(sticker, saveSticker, '收藏失败，请重试'), { signal })
   doc.addEventListener('keydown', event => {
-    if (!dialog.open || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
-        event.metaKey === event.ctrlKey || event.key.toLowerCase() !== 'c' || doc.getSelection()?.toString()) return
+    if (!dialog.open || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.altKey || event.shiftKey || event.metaKey === event.ctrlKey || event.key.toLowerCase() !== 'c' ||
+        doc.activeElement?.matches('textarea, input, [contenteditable]') || doc.getSelection()?.toString()) return
     event.preventDefault()
     event.stopPropagation()
     if (!event.repeat) void copyImage(event)
   }, { signal })
   return () => {
     controller.abort()
-    copy.ariaDisabled = save.ariaDisabled = null
+    closeMenu()
+    copy.ariaDisabled = save.ariaDisabled = sticker.ariaDisabled = null
   }
 }
